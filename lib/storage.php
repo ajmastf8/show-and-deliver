@@ -347,3 +347,61 @@ function storageOffloadDerivatives(?string $thumb, ?string $proxy): void {
     if ($thumb) storageOffload($thumb, 'thumbnails');
     if ($proxy) storageOffload($proxy, 'proxies');
 }
+
+// ---------------------------------------------------------------------------
+// Import inbox. The FTP/SFTP server is a separate, upload-only machine that
+// writes into imports/<folder>/ in the bucket; a gallery's "FTP folder" is that
+// prefix. The app lists it, imports what has settled, then removes the object.
+// ---------------------------------------------------------------------------
+
+function storageInboxKey(string $folder, string $name = ''): string {
+    return 'imports/' . $folder . '/' . $name;
+}
+
+/** Make the folder exist for S3-backed file servers that show prefixes as directories. */
+function storageInboxEnsure(string $folder): void {
+    storageClient()->put(storageInboxKey($folder), '', 'application/x-directory');
+}
+
+/**
+ * Files waiting directly inside a folder: name => ['size' => int, 'age' => seconds].
+ * Dot files, the folder marker and subfolders (such as _failed/) are skipped.
+ */
+function storageInboxList(string $folder): array {
+    $prefix = storageInboxKey($folder);
+    $out = [];
+    foreach (storageClient()->listObjects($prefix) as $o) {
+        $name = substr($o['key'], strlen($prefix));
+        if ($name === '' || strpos($name, '/') !== false || $name[0] === '.') continue;
+        $out[$name] = ['size' => $o['size'], 'age' => max(0, time() - $o['modified'])];
+    }
+    return $out;
+}
+
+/** Move a file the importer could not use into _failed/ so it is not retried. */
+function storageInboxPark(string $folder, string $name): void {
+    try {
+        $c = storageClient();
+        $c->copy(storageInboxKey($folder, $name), storageInboxKey($folder, '_failed/' . $name));
+        $c->delete(storageInboxKey($folder, $name));
+    } catch (Throwable $e) {
+        error_log('storageInboxPark(' . $folder . '/' . $name . ') failed: ' . $e->getMessage());
+    }
+}
+
+/**
+ * The bucket already holds this file under its final key (copied server-side),
+ * so once the local copy is confirmed identical in size it can simply go.
+ */
+function storageAdoptRemote(string $stored, string $area = 'uploads'): bool {
+    $path = storageLocalPath($stored, $area);
+    if (!is_file($path)) return false;
+    try {
+        $head = storageClient()->head(storageKey($stored, $area));
+    } catch (Throwable $e) {
+        return false;
+    }
+    if (!$head || $head['size'] !== (int)filesize($path)) return false;
+    @unlink($path);
+    return true;
+}

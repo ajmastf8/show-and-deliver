@@ -234,6 +234,11 @@ site-data/             # Runtime data (gitignored)
   zero-byte portfolio file as empty without checking `portfolioItemIsRemote()`
   (the duplicate finder and exports once would have). A trashed item's object is
   deleted only when the trash is emptied (`portfolioPurgeRemote`).
+  FTP intake under `r2`: the FTP server is separate and upload-only and writes to
+  `imports/<folder>/` in the bucket (a gallery's FTP folder is that prefix);
+  `syncImportFolder` imports from it (small files on page polls, anything via
+  `php index.php import:sync`). Constants the CLI needs live at the top of
+  `index.php`, because the CLI branch runs before the routes are reached.
   CLI: `storage:migrate [--dry-run]` (moves an existing library), `storage:orphans
   [--delete]`. Test the client with `php tools/s3-selftest.php` (MinIO or R2).
   Design notes and open items: `docs/VPS-NEEDS.md`.

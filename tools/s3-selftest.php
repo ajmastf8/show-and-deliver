@@ -88,9 +88,20 @@ try {
     $s3->copy($p . 'file.bin', $p . 'copy.bin');
     check('copy', $s3->head($p . 'copy.bin')['size'] === 300000);
 
+    // Multipart copy, forced down the large path with 5 MiB parts.
+    $bigTmp = tempnam(sys_get_temp_dir(), 's3b');
+    file_put_contents($bigTmp, random_bytes(12 * 1024 * 1024));
+    $s3->putFile($p . 'big-src.bin', $bigTmp, 'application/octet-stream');
+    $s3->copyLarge($p . 'big-src.bin', $p . 'big-dst.bin', 12 * 1024 * 1024, 5 * 1024 * 1024, true);
+    $dstHead = $s3->head($p . 'big-dst.bin');
+    check('multipart copy', $dstHead && $dstHead['size'] === 12 * 1024 * 1024, json_encode($dstHead));
+    $s3->download($p . 'big-dst.bin', $bigTmp . '.out');
+    check('multipart copy content', hash_file('sha256', $bigTmp) === hash_file('sha256', $bigTmp . '.out'));
+    @unlink($bigTmp); @unlink($bigTmp . '.out');
+
     $names = array_column($s3->listObjects($p), 'key');
     sort($names);
-    check('list', $names === [$p . 'copy.bin', $p . 'file.bin', $p . 'hello world.txt'], implode(',', $names));
+    check('list', $names === [$p . 'big-dst.bin', $p . 'big-src.bin', $p . 'copy.bin', $p . 'file.bin', $p . 'hello world.txt'], implode(',', $names));
 
     // Multipart with the browser's role played by presigned part PUTs.
     $mp = $p . 'multi.bin';

@@ -54,6 +54,18 @@ define('CRC_CACHE_PATH', DATA_DIR . '/crc.json');
 define('PORTFOLIO_DIR', SITE_DATA . '/portfolio');
 define('PORTFOLIO_TRASH_DIR', SITE_DATA . '/portfolio-trash');
 define('PORTFOLIO_PROCESS_SLICE_SECONDS', 8);
+// Folder imports (see syncImportFolder). Up here, not beside it: the CLI worker
+// (`php index.php import:sync`) runs before the routes are reached, and the
+// scratch directory is needed by uploads and the bucket-inbox importer alike.
+define('IMPORT_SCAN_MIN_INTERVAL', 10);
+define('IMPORT_SETTLE_SECONDS', 15);
+define('IMPORT_BATCH_MAX_FILES', 12);
+define('IMPORT_BATCH_MAX_SECONDS', 40);
+// From the bucket inbox, the largest file a web request will fetch and process.
+// Anything bigger waits for the background worker, which has no time limit.
+define('IMPORT_WEB_MAX_BYTES', 100 * 1024 * 1024);
+define('UPLOAD_TMP_DIR', UPLOADS_DIR . '/.tmp');
+if (!is_dir(UPLOAD_TMP_DIR)) @mkdir(UPLOAD_TMP_DIR, 0755, true);
 // Files up to this size get a sha256 when they move to the bucket, for the duplicate
 // finder. Up here with the other constants: upload routes earlier in the file use it.
 define('PORTFOLIO_HASH_MAX_BYTES', 256 * 1024 * 1024);
@@ -567,6 +579,13 @@ function resolveImportFolder($raw, $galleryId, array $galleries) {
         if (($other['id'] ?? '') !== $galleryId && strcasecmp($other['importFolder'] ?? '', $folder) === 0) {
             return [null, 'Another gallery is already watching that folder.'];
         }
+    }
+    if (storageRemote()) {
+        // The FTP server is separate and writes into the bucket, so the folder
+        // is a prefix there, not a directory here.
+        try { storageInboxEnsure($folder); }
+        catch (Throwable $e) { return [null, 'Could not create the folder in storage.']; }
+        return [$folder, null];
     }
     $path = IMPORT_DIR . '/' . $folder;
     if (!is_dir($path) && !@mkdir($path, 0775, true)) return [null, 'Could not create the folder on the server.'];
@@ -2006,10 +2025,25 @@ if (PHP_SAPI === 'cli') {
         echo "Log in with the email above exactly as shown.\n";
         exit(0);
     }
+    // `php index.php import:sync`: the background worker for gallery FTP folders.
+    // Imports everything that has settled in every gallery's folder, with no web
+    // caps on file size or request time. Run it from cron or a systemd timer
+    // every minute (it is safe to overlap: each gallery has its own lock).
+    if (($argv[1] ?? '') === 'import:sync') {
+        $total = ['imported' => 0, 'pending' => 0, 'failed' => 0];
+        foreach (readGalleries() as $g) {
+            if (empty($g['importFolder'])) continue;
+            $r = syncImportFolder($g, true, true);
+            foreach ($total as $k => $_) $total[$k] += $r[$k];
+            if ($r['imported'] || $r['failed']) echo "{$g['name']}: imported {$r['imported']}, failed {$r['failed']}, waiting {$r['pending']}\n";
+        }
+        echo "imported {$total['imported']}, failed {$total['failed']}, waiting {$total['pending']}\n";
+        exit($total['failed'] ? 1 : 0);
+    }
     if (($argv[1] ?? '') === 'storage:migrate') { storageMigrate(in_array('--dry-run', $argv, true)); exit(0); }
     if (($argv[1] ?? '') === 'storage:orphans') { storageOrphans(in_array('--delete', $argv, true)); exit(0); }
     if (($argv[1] ?? '') !== 'portfolio:process') {
-        fwrite(STDERR, "Usage: php index.php portfolio:process | storage:migrate [--dry-run] | storage:orphans [--delete] | admin:reset-password [new-password]\n");
+        fwrite(STDERR, "Usage: php index.php portfolio:process | import:sync | storage:migrate [--dry-run] | storage:orphans [--delete] | admin:reset-password [new-password]\n");
         exit(1);
     }
     do {
@@ -2916,7 +2950,6 @@ if ($method === 'POST' && matchRoute('/api/admin/client/galleries/{gid}/items', 
 // {id}.json metadata record. Sessions older than 24 h are swept on the next
 // initiate so interrupted uploads don't pile up on disk.
 
-define('UPLOAD_TMP_DIR', UPLOADS_DIR . '/.tmp');
 define('UPLOAD_TTL_SECONDS', 24 * 60 * 60);
 define('UPLOAD_CHUNK_MAX_BYTES', 50 * 1024 * 1024);
 if (!is_dir(UPLOAD_TMP_DIR)) @mkdir(UPLOAD_TMP_DIR, 0755, true);
@@ -3464,12 +3497,23 @@ if ($method === 'GET' && $uri === '/api/admin/client/import/files') {
 // registerGalleryItem(), which probes, makes the thumbnail/proxy and primes the
 // CRC cache. The source is moved, not copied; the library copy is the only one.
 // Returns the item, or null if the file couldn't be moved or isn't a readable image.
-function importMediaFile(string $gid, string $srcPath, string $originalName): ?array {
+function importMediaFile(string $gid, string $srcPath, string $originalName, ?string $inboxKey = null, int $inboxSize = 0): ?array {
     $safeName = basename($originalName);
     $destName = time() . '-' . safeFilename($safeName);
     $destPath = UPLOADS_DIR . '/' . $destName;
     // A truncated or corrupt photo would register as an item with no thumbnail.
     if (isImageFile($safeName) && !probeImage($srcPath)) return null;
+    // From the bucket inbox: give the object its final key with a server-side
+    // copy, so the bytes are not uploaded again once the item is registered.
+    $copied = false;
+    if ($inboxKey !== null && storageRemote()) {
+        try {
+            storageClient()->copyLarge($inboxKey, storageKey($destName), $inboxSize);
+            $copied = true;
+        } catch (Throwable $e) {
+            error_log('import copy ' . $inboxKey . ' failed, will upload instead: ' . $e->getMessage());
+        }
+    }
     if (!@rename($srcPath, $destPath)) {
         // rename() fails across filesystems; fall back to copy + delete.
         if (!@copy($srcPath, $destPath)) return null;
@@ -3498,7 +3542,7 @@ function importMediaFile(string $gid, string $srcPath, string $originalName): ?a
     }
     // The poster frame needed the file on disk, so the push to storage waits
     // until here.
-    storageOffload($destName);
+    if (!($copied && storageAdoptRemote($destName))) storageOffload($destName);
     return $item;
 }
 
@@ -3513,17 +3557,35 @@ function importMediaFile(string $gid, string $srcPath, string $originalName): ?a
 // while it is still growing, and importing it mid-transfer would register a
 // truncated image. Each call is capped so a big drop is worked off over several
 // calls instead of one request that outlives its time limit.
-define('IMPORT_SCAN_MIN_INTERVAL', 10);
-define('IMPORT_SETTLE_SECONDS', 15);
-define('IMPORT_BATCH_MAX_FILES', 12);
-define('IMPORT_BATCH_MAX_SECONDS', 40);
 
-function syncImportFolder(array $gallery, bool $force = false): array {
+// One file from the bucket inbox: download it to scratch space (probing,
+// thumbnails and the CRC need the bytes), register it through the same path as
+// any import, then remove the inbox object. Returns true when the item exists.
+function importInboxObject(string $gid, string $folder, string $name, int $size): bool {
+    $key = storageInboxKey($folder, $name);
+    $tmp = UPLOAD_TMP_DIR . '/inbox-' . bin2hex(random_bytes(6)) . '-' . safeFilename($name);
+    try {
+        storageClient()->download($key, $tmp);
+    } catch (Throwable $e) {
+        @unlink($tmp);
+        error_log('inbox download ' . $key . ' failed: ' . $e->getMessage());
+        return false;
+    }
+    if ((int)filesize($tmp) !== $size) { @unlink($tmp); return false; }
+    $item = importMediaFile($gid, $tmp, $name, $key, $size);
+    if (!$item) { @unlink($tmp); return false; }
+    try { storageClient()->delete($key); }
+    catch (Throwable $e) { error_log('inbox delete ' . $key . ' failed: ' . $e->getMessage()); }
+    return true;
+}
+
+function syncImportFolder(array $gallery, bool $force = false, bool $unlimited = false): array {
     $result = ['imported' => 0, 'pending' => 0, 'failed' => 0, 'busy' => false];
     $folder = normalizeImportFolder($gallery['importFolder'] ?? '');
     if ($folder === null) return $result;
+    $remote = storageRemote();
     $dir = IMPORT_DIR . '/' . $folder;
-    if (!is_dir($dir)) return $result;
+    if (!$remote && !is_dir($dir)) return $result;
 
     $stateDir = DATA_DIR . '/import-state';
     if (!is_dir($stateDir)) @mkdir($stateDir, 0755, true);
@@ -3541,36 +3603,61 @@ function syncImportFolder(array $gallery, bool $force = false): array {
         $seen = [];
 
         $names = [];
-        foreach (scandir($dir) ?: [] as $f) {
-            if ($f[0] === '.' || !is_file($dir . '/' . $f)) continue;
-            if (!in_array(strtolower(pathinfo($f, PATHINFO_EXTENSION)), MEDIA_EXTS)) continue;
-            $names[] = $f;
+        $inbox = [];
+        if ($remote) {
+            try { $inbox = storageInboxList($folder); }
+            catch (Throwable $e) { error_log('inbox list ' . $folder . ' failed: ' . $e->getMessage()); return $result; }
+            foreach ($inbox as $f => $o) {
+                if (in_array(strtolower(pathinfo($f, PATHINFO_EXTENSION)), MEDIA_EXTS)) $names[] = $f;
+            }
+        } else {
+            foreach (scandir($dir) ?: [] as $f) {
+                if ($f[0] === '.' || !is_file($dir . '/' . $f)) continue;
+                if (!in_array(strtolower(pathinfo($f, PATHINFO_EXTENSION)), MEDIA_EXTS)) continue;
+                $names[] = $f;
+            }
         }
         // Camera filenames carry the shoot order; natural order keeps IMG_2 before IMG_10.
         usort($names, 'strnatcasecmp');
 
         foreach ($names as $f) {
             $path = $dir . '/' . $f;
-            clearstatcache(true, $path);
-            $size = (int)@filesize($path);
-            // ctime moves on any write, even when the FTP client preserved the source mtime.
-            $age = time() - max((int)@filemtime($path), (int)@filectime($path));
+            if ($remote) {
+                $size = $inbox[$f]['size'];
+                $age = $inbox[$f]['age'];
+            } else {
+                clearstatcache(true, $path);
+                $size = (int)@filesize($path);
+                // ctime moves on any write, even when the FTP client preserved the source mtime.
+                $age = time() - max((int)@filemtime($path), (int)@filectime($path));
+            }
             $seen[$f] = $size;
             $idle = $size > 0 && ($previous[$f] ?? null) === $size && $age >= IMPORT_SETTLE_SECONDS;
-            if (!$idle || $result['imported'] >= IMPORT_BATCH_MAX_FILES || time() >= $deadline) {
+            // A big file is a long download; leave those to the background worker
+            // (`php index.php import:sync`) so a page poll never carries one.
+            $tooBigForWeb = $remote && !$unlimited && $size > IMPORT_WEB_MAX_BYTES;
+            // The download needs room: skip, rather than fail, when the disk is tight.
+            $free = $remote ? @disk_free_space(UPLOAD_TMP_DIR) : false;
+            $noRoom = $remote && $free !== false && $free < $size * 1.1 + 512 * 1024 * 1024;
+            if (!$idle || $tooBigForWeb || $noRoom
+                || (!$unlimited && ($result['imported'] >= IMPORT_BATCH_MAX_FILES || time() >= $deadline))) {
                 $result['pending']++;
                 continue;
             }
 
-            if (importMediaFile($gallery['id'], $path, $f)) {
-                $result['imported']++;
+            if ($remote) {
+                $ok = importInboxObject($gallery['id'], $folder, $f, $size);
+                if (!$ok) storageInboxPark($folder, $f);
             } else {
-                // Park it so it isn't retried on every scan; the owner can look at it.
-                $failedDir = $dir . '/_failed';
-                if (!is_dir($failedDir)) @mkdir($failedDir, 0775, true);
-                @rename($path, $failedDir . '/' . $f);
-                $result['failed']++;
+                $ok = importMediaFile($gallery['id'], $path, $f);
+                if (!$ok) {
+                    // Park it so it isn't retried on every scan; the owner can look at it.
+                    $failedDir = $dir . '/_failed';
+                    if (!is_dir($failedDir)) @mkdir($failedDir, 0775, true);
+                    @rename($path, $failedDir . '/' . $f);
+                }
             }
+            if ($ok) $result['imported']++; else $result['failed']++;
             unset($seen[$f]);
         }
         jsonWrite($statePath, ['scannedAt' => time(), 'files' => $seen]);

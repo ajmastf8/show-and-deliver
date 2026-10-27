@@ -137,16 +137,24 @@ important property. With R2 the bytes are no longer on local disk.
 ### E. Portfolio and FTP intake
 - Portfolio: done, see Status (placeholders in the folder tree, objects keyed by
   item id).
-- **FTP is a separate, upload-only server**: clients drop files into folders
-  that the client-gallery interface creates (a gallery's "FTP folder", which maps
-  to `site-data/imports/<folder>` today). Nobody renames or deletes over FTP.
-  The current importer (`syncImportFolder`) scans a local directory, so with a
-  separate server the files must reach the app another way. Open question, see
-  the options in the conversation notes below; the Droplet no longer needs an
-  FTP server, vsftpd, passive ports or the FTP firewall rules from the original
-  plan.
-- Whatever the transport, the importer's tail end is already bucket-aware:
-  `importMediaFile()` registers the item, makes derivatives and offloads.
+- **FTP is a separate, upload-only server** (decided: it writes straight into the
+  bucket). Clients drop files into folders that the client-gallery interface
+  creates: a gallery's "FTP folder" is the prefix `imports/<folder>/`. Nobody
+  renames or deletes over FTP. Done in the app: creating the folder writes a
+  marker object; `syncImportFolder` lists the prefix, waits for a file to be
+  unchanged across two scans, downloads it to scratch space (probe, thumbnails and
+  CRC need the bytes), registers it, gives the object its final `uploads/` key with
+  a server-side copy (no re-upload), and deletes the inbox object. Unusable files
+  go to `imports/<folder>/_failed/`. Page polls only take files up to 100 MB; the
+  background worker `php index.php import:sync` (run it every minute from cron or
+  a systemd timer) takes anything, with no time limit, and skips a file until
+  the disk has room for it. Multipart server-side copy covers objects over 4 GiB.
+- Still to do on the infra side: the FTP/SFTP server itself. An S3-backed server
+  such as SFTPGo (verify it fits) with one chrooted user per client pointed at the
+  right prefix, writing to the bucket with a key scoped to `imports/` only. The
+  Droplet needs no FTP server, vsftpd, passive ports or FTP firewall rules from
+  the original plan. The legacy manual staging list/import routes still read the
+  local `site-data/imports/` root and do not see the bucket inbox.
 
 ### F. Web server and PHP
 - Translate `.htaccess` to nginx: page rewrites, the `site-data/` allowlist,

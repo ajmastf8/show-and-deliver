@@ -175,6 +175,37 @@ class S3Client {
         $this->request('PUT', $toKey, [], ['x-amz-copy-source' => $source]);
     }
 
+    /** Largest object a single CopyObject can move; bigger ones need copyLarge(). */
+    public static function copyLimit() {
+        return 4 * 1024 * 1024 * 1024;
+    }
+
+    /**
+     * Server-side copy of any size: one CopyObject up to copyLimit(), otherwise a
+     * multipart copy in $partSize pieces (UploadPartCopy). The bytes never leave
+     * the provider.
+     */
+    public function copyLarge($fromKey, $toKey, $size, $partSize = 512 * 1024 * 1024, $forceMultipart = false) {
+        if (!$forceMultipart && $size <= self::copyLimit()) { $this->copy($fromKey, $toKey); return; }
+        $source = '/' . rawurlencode($this->bucket) . '/' . $this->encodeKey($fromKey);
+        $id = $this->createMultipart($toKey);
+        try {
+            $parts = [];
+            for ($n = 1, $offset = 0; $offset < $size; $n++, $offset += $partSize) {
+                $end = min($offset + $partSize, $size) - 1;
+                $r = $this->request('PUT', $toKey, ['partNumber' => (string)$n, 'uploadId' => $id], [
+                    'x-amz-copy-source' => $source,
+                    'x-amz-copy-source-range' => "bytes=$offset-$end",
+                ]);
+                $parts[$n] = trim((string)$this->xml($r['body'])->ETag, '"');
+            }
+            $this->completeMultipart($toKey, $id, $parts);
+        } catch (Throwable $e) {
+            try { $this->abortMultipart($toKey, $id); } catch (Throwable $ignored) {}
+            throw $e;
+        }
+    }
+
     /**
      * Read a byte range into memory. Used to derive metadata (MP4 header,
      * EXIF) from an object without downloading all of it.

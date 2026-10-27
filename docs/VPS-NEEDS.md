@@ -20,11 +20,11 @@
   Gated-gallery URLs are still derivable from the stored filename (same
   exposure as today); closing that means signing inside the API payloads and
   dropping the redirect.
-- Behavior to know: FTP clients see zero-byte files for media already in the
-  bucket. Overwriting one with real bytes replaces the item's file. Deleting
-  an item moves its placeholder to the trash and keeps the object until the
-  trash is emptied; a file removed any other way (for example straight over
-  FTP) leaves its object behind until `php index.php storage:orphans --delete`.
+- Behavior to know: deleting an item moves its portfolio placeholder to the
+  trash and keeps the object until the trash is emptied. Anything else that
+  leaves a stray object (a failed purge, a crash) is found by
+  `php index.php storage:orphans --delete`. FTP is upload-only (see below), so
+  clients never rename or delete anything.
 - Migrating an existing library: set the `R2_*` and `STORAGE=r2` in `.env`, then
   `php index.php storage:migrate --dry-run`, then without `--dry-run`. It hashes
   each file for the delivery CRC cache, backfills sizes on gallery records,
@@ -134,22 +134,19 @@ important property. With R2 the bytes are no longer on local disk.
   (c) skip zips for video and give per-file presigned downloads. **Decision 4.**
 - `zipEntryOverhead()` must keep matching whichever path emits the zip.
 
-### E. Portfolio and FTP watch folders
-- `site-data/portfolio/` is discovered by directory scan, sidecar JSON and
-  reading EXIF/XMP/capture time from the files (`portfolioItemExif`,
-  `portfolioItemCaptureTime`, PhotoShelter meta). None of that works against
-  R2 cheaply. The portfolio becomes **index-backed**: read file metadata once
-  at ingest and store it in a JSON index (and write sidecar edits there), with
-  R2 `ListObjectsV2` only as a rescan tool. This is the largest rewrite in the
-  plan and the portfolio's folder-is-truth model changes to index-is-truth.
-  **Decision 1.**
-- The plan's `rclone move /srv/ftp r2:client-media/clients` would bypass the
-  importer, so files never become gallery items and get no thumbnails. Instead
-  keep SFTP/FTPS chroots at `site-data/imports/<folder>` and make
-  `importMediaFile()` push to R2 after it processes each file. `rclone move`
-  would be used only for folders with no gallery mapping, if any.
-- Importer must treat files as complete only when stable (the plan's
-  `--min-age 5m` idea; check what `syncImportFolder` does today).
+### E. Portfolio and FTP intake
+- Portfolio: done, see Status (placeholders in the folder tree, objects keyed by
+  item id).
+- **FTP is a separate, upload-only server**: clients drop files into folders
+  that the client-gallery interface creates (a gallery's "FTP folder", which maps
+  to `site-data/imports/<folder>` today). Nobody renames or deletes over FTP.
+  The current importer (`syncImportFolder`) scans a local directory, so with a
+  separate server the files must reach the app another way. Open question, see
+  the options in the conversation notes below; the Droplet no longer needs an
+  FTP server, vsftpd, passive ports or the FTP firewall rules from the original
+  plan.
+- Whatever the transport, the importer's tail end is already bucket-aware:
+  `importMediaFile()` registers the item, makes derivatives and offloads.
 
 ### F. Web server and PHP
 - Translate `.htaccess` to nginx: page rewrites, the `site-data/` allowlist,

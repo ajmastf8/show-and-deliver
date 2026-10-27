@@ -50,11 +50,11 @@ RewriteRule ^site-data/ - [F]
 
 # Serve uploads, thumbnails, proxies, captions, logo, and portfolio media
 # (/media/<Category>/<Gallery>/<file>) from site-data/
-# An original that is not on disk (STORAGE=r2 keeps them in the bucket) goes to
-# PHP, which redirects to a signed bucket URL. Files that exist are still served
-# by the web server, so local installs behave exactly as before.
-RewriteCond %{DOCUMENT_ROOT}/site-data/uploads/$1 !-f
-RewriteRule ^uploads/([^/]+)$ index.php [L]
+# Media that is not on disk (STORAGE=r2 keeps it in the bucket) goes to PHP,
+# which redirects to a signed bucket URL. Files that exist are still served by
+# the web server, so local installs behave exactly as before.
+RewriteCond %{DOCUMENT_ROOT}/site-data/$1/$2 !-f
+RewriteRule ^(uploads|thumbnails|proxies)/([^/]+)$ index.php [L]
 RewriteRule ^uploads/(.*)$ site-data/uploads/$1 [L]
 RewriteRule ^thumbnails/(.*)$ site-data/thumbnails/$1 [L]
 RewriteRule ^proxies/(.*)$ site-data/proxies/$1 [L]

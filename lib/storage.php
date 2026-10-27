@@ -12,8 +12,13 @@
  * Bucket settings, in .env: R2_ACCOUNT_ID (or R2_ENDPOINT for MinIO and other
  * S3 hosts), R2_KEY, R2_SECRET, R2_BUCKET, optional R2_REGION (default "auto").
  *
- * Reads UPLOADS_DIR and env() from index.php. Everything here keys off the
- * stored filename, which is what the gallery records already carry.
+ * Three "areas" live in the bucket, each under its own key prefix and mirroring
+ * a folder under site-data/: uploads (originals), thumbnails and proxies. Every
+ * function takes the stored filename plus an area (default uploads). Generators
+ * still write to local disk first; storageOffload() then moves the finished file
+ * to the bucket.
+ *
+ * Reads SITE_DATA, UPLOADS_DIR and env() from index.php.
  */
 
 require_once __DIR__ . '/s3.php';
@@ -48,12 +53,19 @@ function storageClient(): S3Client {
     return $client;
 }
 
-function storageKey(string $stored): string {
-    return 'uploads/' . basename($stored);
+const STORAGE_AREAS = ['uploads', 'thumbnails', 'proxies'];
+
+function storageArea(string $area): string {
+    if (!in_array($area, STORAGE_AREAS, true)) throw new InvalidArgumentException("Unknown storage area: $area");
+    return $area;
 }
 
-function storageLocalPath(string $stored): string {
-    return UPLOADS_DIR . '/' . basename($stored);
+function storageKey(string $stored, string $area = 'uploads'): string {
+    return storageArea($area) . '/' . basename($stored);
+}
+
+function storageLocalPath(string $stored, string $area = 'uploads'): string {
+    return SITE_DATA . '/' . storageArea($area) . '/' . basename($stored);
 }
 
 function storageUrlTtl(): int {
@@ -62,8 +74,8 @@ function storageUrlTtl(): int {
 }
 
 /** True when the original is not on this server's disk but should be in the bucket. */
-function storageIsRemoteOnly(string $stored): bool {
-    return storageRemote() && !is_file(storageLocalPath($stored));
+function storageIsRemoteOnly(string $stored, string $area = 'uploads'): bool {
+    return storageRemote() && !is_file(storageLocalPath($stored, $area));
 }
 
 function storageMime(string $name): string {
@@ -80,9 +92,9 @@ function storageMime(string $name): string {
  * Presigned GET for an original that lives in the bucket; null when storage is
  * local. $downloadName makes the browser save it under that name.
  */
-function storageUrl(string $stored, ?string $downloadName = null): ?string {
+function storageUrl(string $stored, ?string $downloadName = null, string $area = 'uploads'): ?string {
     if (!storageRemote()) return null;
-    $key = storageKey($stored);
+    $key = storageKey($stored, $area);
     $c = storageClient();
     if ($downloadName !== null && $downloadName !== '') {
         return $c->presignDownload($key, storageUrlTtl(), $downloadName, true);
@@ -101,14 +113,14 @@ function storageWindowRemaining(): int {
  * proxy, poster frame, CRC) has run. Never throws: on any failure the local
  * file stays and keeps serving, and the failure is logged.
  */
-function storageOffload(string $stored): bool {
+function storageOffload(string $stored, string $area = 'uploads'): bool {
     if (!storageRemote()) return false;
-    $path = storageLocalPath($stored);
+    $path = storageLocalPath($stored, $area);
     if (!is_file($path)) return false;
     $size = (int)filesize($path);
     try {
         $c = storageClient();
-        $key = storageKey($stored);
+        $key = storageKey($stored, $area);
         if ($size <= S3Client::putFileLimit()) {
             $c->putFile($key, $path, storageMime($stored));
         } else {
@@ -183,12 +195,12 @@ function storagePutPart(string $url, $fh, int $offset, int $len): string {
     return $etag;
 }
 
-/** Remove an original everywhere it might be. Never throws. */
-function storageDelete(string $stored): void {
-    $path = storageLocalPath($stored);
+/** Remove a stored file everywhere it might be. Never throws. */
+function storageDelete(string $stored, string $area = 'uploads'): void {
+    $path = storageLocalPath($stored, $area);
     if (is_file($path)) @unlink($path);
     if (storageRemote()) {
-        try { storageClient()->delete(storageKey($stored)); }
+        try { storageClient()->delete(storageKey($stored, $area)); }
         catch (Throwable $e) { error_log('storageDelete(' . $stored . ') failed: ' . $e->getMessage()); }
     }
 }
@@ -198,8 +210,8 @@ function storageDelete(string $stored): void {
  * $knownSize is the size recorded on the gallery item, which spares a network
  * round trip per file when a delivery plan walks hundreds of items.
  */
-function storageStat(string $stored, ?int $knownSize = null): ?array {
-    $path = storageLocalPath($stored);
+function storageStat(string $stored, ?int $knownSize = null, string $area = 'uploads'): ?array {
+    $path = storageLocalPath($stored, $area);
     if (is_file($path)) return ['size' => (int)filesize($path), 'mtime' => (int)@filemtime($path) ?: time(), 'remote' => false];
     if (!storageRemote()) return null;
     if ($knownSize !== null && $knownSize > 0) {
@@ -207,7 +219,7 @@ function storageStat(string $stored, ?int $knownSize = null): ?array {
         return ['size' => $knownSize, 'mtime' => $m, 'remote' => true];
     }
     try {
-        $h = storageClient()->head(storageKey($stored));
+        $h = storageClient()->head(storageKey($stored, $area));
     } catch (Throwable $e) {
         error_log('storageStat(' . $stored . ') failed: ' . $e->getMessage());
         return null;
@@ -220,14 +232,14 @@ function storageStat(string $stored, ?int $knownSize = null): ?array {
  * object that is not cached yet it is hashed once by streaming the object,
  * then cached like any other. Needs crcCacheLookup/Store from index.php.
  */
-function storageCrc32(string $stored, int $size): ?int {
+function storageCrc32(string $stored, int $size, string $area = 'uploads'): ?int {
     $hit = crcCacheLookup($stored, $size);
     if ($hit !== null) return $hit;
-    $path = storageLocalPath($stored);
+    $path = storageLocalPath($stored, $area);
     if (is_file($path)) return fileCrc32($path);
     if (!storageRemote()) return null;
 
-    $url = storageClient()->presign('GET', storageKey($stored), 3600);
+    $url = storageClient()->presign('GET', storageKey($stored, $area), 3600);
     $fh = @fopen($url, 'rb');
     if (!$fh) return null;
     $ctx = hash_init('crc32b');
@@ -246,8 +258,8 @@ function storageCrc32(string $stored, int $size): ?int {
  * Copy an original's bytes to $out (a stream) from the bucket, with curl
  * writing straight into the stream so no PHP loop touches the body.
  */
-function storageStreamTo(string $stored, $out, int $size): int {
-    $url = storageClient()->presign('GET', storageKey($stored), 3600);
+function storageStreamTo(string $stored, $out, int $size, string $area = 'uploads'): int {
+    $url = storageClient()->presign('GET', storageKey($stored, $area), 3600);
     $ch = curl_init($url);
     curl_setopt_array($ch, [CURLOPT_FILE => $out, CURLOPT_FAILONERROR => true, CURLOPT_TIMEOUT => 0, CURLOPT_CONNECTTIMEOUT => 10]);
     $ok = curl_exec($ch);
@@ -261,13 +273,54 @@ function storageStreamTo(string $stored, $out, int $size): int {
  * in the bucket. Returns (does nothing) when it is on local disk or storage is
  * local, so a caller can place it ahead of its normal local-file path.
  */
-function storageRedirectIfRemote(string $stored, ?string $downloadName = null): void {
-    if (!storageIsRemoteOnly($stored)) return;
-    $url = storageUrl($stored, $downloadName);
+function storageRedirectIfRemote(string $stored, ?string $downloadName = null, string $area = 'uploads'): void {
+    if (!storageIsRemoteOnly($stored, $area)) return;
+    $url = storageUrl($stored, $downloadName, $area);
     if ($url === null) return;
     while (ob_get_level() > 0) { ob_end_clean(); }
     header('Cache-Control: private, no-store');
     header('Referrer-Policy: no-referrer');
     header('Location: ' . $url, true, 302);
     exit;
+}
+
+/**
+ * Is this file there? On disk, or (with remote storage) trusted to be in the
+ * bucket. Gallery and portfolio records only name a thumbnail or proxy once it
+ * was generated, so listing pages use this instead of a bucket round trip per
+ * item. Use storageStat() when the answer must be certain.
+ */
+function storageHas(string $stored, string $area = 'uploads'): bool {
+    if ($stored === '') return false;
+    return is_file(storageLocalPath($stored, $area)) || storageRemote();
+}
+
+/**
+ * A readable local path for a stored file, for the few jobs that need real
+ * bytes on disk (stamping a watermark, re-encoding). A file already on disk is
+ * returned as is; one in the bucket is downloaded to a temp file.
+ * Returns [path, isTemp]; the caller deletes the path when isTemp is true.
+ * Null when the file exists nowhere.
+ */
+function storageLocalCopy(string $stored, string $area = 'uploads'): ?array {
+    $path = storageLocalPath($stored, $area);
+    if (is_file($path)) return [$path, false];
+    if (!storageRemote()) return null;
+    $tmp = tempnam(sys_get_temp_dir(), 'sdl');
+    try {
+        storageClient()->download(storageKey($stored, $area), $tmp);
+    } catch (Throwable $e) {
+        @unlink($tmp);
+        return null;
+    }
+    return [$tmp, true];
+}
+
+/**
+ * Push every thumbnail/proxy of an item that is still on disk. Generators
+ * write locally; this is the one call that follows them.
+ */
+function storageOffloadDerivatives(?string $thumb, ?string $proxy): void {
+    if ($thumb) storageOffload($thumb, 'thumbnails');
+    if ($proxy) storageOffload($proxy, 'proxies');
 }

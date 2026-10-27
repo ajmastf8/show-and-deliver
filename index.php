@@ -176,6 +176,31 @@ define('PACKAGE_PART_MAX_BYTES', max(0, (int)env('PACKAGE_PART_MB', 900)) * 1024
 // bootstrap, because the upload routes below run inline as this file is read.
 require_once __DIR__ . '/lib/storage.php';
 
+// Media in the bucket (STORAGE=r2). Pages and players build /uploads/<name>,
+// /thumbnails/<name> and /proxies/<name> URLs. A file that is not on disk is
+// handed to PHP by .htaccess (or nginx), and this answers with a redirect to a
+// signed bucket URL. It runs before sessions and everything else on purpose: a
+// gallery page asks for hundreds of these at once, so each must cost a hash and
+// a header, not a full bootstrap. The redirect is cacheable until the signing
+// window rolls over, so a browser asks at most once per window per file; players
+// then Range-request the bucket directly and the bytes never cross this server.
+if (in_array($_SERVER['REQUEST_METHOD'] ?? '', ['GET', 'HEAD'], true)
+    && preg_match('#^/(uploads|thumbnails|proxies)/([^/?]+)#', (string)parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH), $storageHit)) {
+    $storageName = rawurldecode($storageHit[2]);
+    $storageUrl = ($storageName === basename($storageName) && $storageName[0] !== '.')
+        ? storageUrl($storageName, null, $storageHit[1]) : null;
+    if ($storageUrl === null) {
+        http_response_code(404);
+        header('Content-Type: text/plain');
+        echo "Not found\n";
+        exit;
+    }
+    header('Cache-Control: private, max-age=' . storageWindowRemaining());
+    header('Referrer-Policy: no-referrer');
+    header('Location: ' . $storageUrl, true, 302);
+    exit;
+}
+
 function env($key, $default = '') {
     return $_ENV[$key] ?? getenv($key) ?: $default;
 }
@@ -1844,31 +1869,6 @@ function matchRoute($pattern, $uri, &$params) {
 $params = [];
 
 // ============================================================
-// ORIGINALS IN THE BUCKET
-// ============================================================
-//
-// Pages and players build /uploads/<stored name> URLs. With STORAGE=r2 the file
-// is not on disk, so .htaccess (or nginx) hands the request here instead of
-// serving it, and this answers with a redirect to a signed bucket URL. The
-// redirect is cacheable until the signing window rolls over, so the browser asks
-// PHP at most once per window per file; players follow it with Range requests
-// straight against the bucket, and video bytes never cross this server.
-if (($method === 'GET' || $method === 'HEAD') && preg_match('#^/uploads/([^/]+)$#', $uri, $m)) {
-    $stored = rawurldecode($m[1]);
-    $url = ($stored === basename($stored) && $stored[0] !== '.') ? storageUrl($stored) : null;
-    if ($url === null) {
-        http_response_code(404);
-        header('Content-Type: text/plain');
-        echo "Not found\n";
-        exit;
-    }
-    header('Cache-Control: private, max-age=' . storageWindowRemaining());
-    header('Referrer-Policy: no-referrer');
-    header('Location: ' . $url, true, 302);
-    exit;
-}
-
-// ============================================================
 // AUTH ROUTES
 // ============================================================
 
@@ -2529,13 +2529,24 @@ function galleryWatermarkedPreview(array $gallery, array $item, string $kind): ?
     $wm = siteWatermark();
     if (!$wm) return null;
     $name = $kind === 'thumb' ? ($item['thumbnail'] ?? '') : ($item['proxy'] ?? '');
-    $src = ($kind === 'thumb' ? THUMBS_DIR : PROXY_DIR) . '/' . basename((string)$name);
-    if ($name === '' || !is_file($src)) return null;
-    $sig = substr(md5(json_encode([$wm['position'] ?? 'br', $wm['scale'], $wm['opacity'], filemtime($wm['path']), filemtime($src), filesize($src)])), 0, 12);
+    $area = $kind === 'thumb' ? 'thumbnails' : 'proxies';
+    // What marks the source as changed: its mtime and size on disk, or, once it
+    // lives in the bucket, the item's own record (replacing a photo rewrites
+    // replacedAt and size). Never a network call: this runs on every request.
+    $local = storageLocalPath((string)$name, $area);
+    if ($name === '') return null;
+    if (is_file($local)) $changed = [filemtime($local), filesize($local)];
+    elseif (storageRemote()) $changed = [$item['replacedAt'] ?? $item['createdAt'] ?? '', $item['size'] ?? 0];
+    else return null;
+    $sig = substr(md5(json_encode([$wm['position'] ?? 'br', $wm['scale'], $wm['opacity'], filemtime($wm['path']), $changed])), 0, 12);
     $dir = WM_CACHE_DIR . '/' . $gallery['id'];
     $out = $dir . '/' . $item['id'] . '_' . $kind . '_' . $sig . '.jpg';
     if (is_file($out)) return $out;
-    $im = @imagecreatefromjpeg($src);
+    // The stamp needs real bytes; fetch from the bucket only on a cache miss.
+    $copy = storageLocalCopy(basename((string)$name), $area);
+    if (!$copy) return null;
+    $im = @imagecreatefromjpeg($copy[0]);
+    if ($copy[1]) @unlink($copy[0]);
     if (!$im) return null;
     stampWatermark($im, $wm);
     if (!is_dir($dir)) @mkdir($dir, 0755, true);
@@ -2632,9 +2643,12 @@ function registerGalleryItem(string $gid, string $destName, string $title): arra
         if (generatePhotoThumbnail($destPath, THUMBS_DIR . '/' . $thumbFilename)) $item['thumbnail'] = $thumbFilename;
         if (generatePhotoProxy($destPath, PROXY_DIR . '/' . $proxyFilename)) {
             $item['proxy'] = $proxyFilename;
+            $item['proxySize'] = (int)@filesize(PROXY_DIR . '/' . $proxyFilename);
             // Web-size downloads zip the proxy; hash it now like the original.
             fileCrc32(PROXY_DIR . '/' . $proxyFilename);
         }
+        // The CRC is cached, so the local copies can go to the bucket.
+        storageOffloadDerivatives($item['thumbnail'] ?? null, $item['proxy'] ?? null);
     } else {
         $meta = probeVideo($destPath);
         if ($meta) {
@@ -3041,6 +3055,7 @@ if ($method === 'PUT' && matchRoute('/api/admin/client/galleries/{gid}/items/{ii
 
     $video['thumbnail'] = $thumbFilename;
     writeGalleryVideos($params['gid'], $videos);
+    storageOffload($thumbFilename, 'thumbnails');
     respond($video);
 }
 
@@ -3063,14 +3078,8 @@ if ($method === 'PUT' && matchRoute('/api/admin/client/galleries/{gid}/items/{ii
 
     // Delete old file
     storageDelete($video['filename']);
-    if (!empty($video['thumbnail'])) {
-        $oldThumb = THUMBS_DIR . '/' . $video['thumbnail'];
-        if (file_exists($oldThumb)) unlink($oldThumb);
-    }
-    if (!empty($video['proxy'])) {
-        $oldProxy = PROXY_DIR . '/' . $video['proxy'];
-        if (file_exists($oldProxy)) unlink($oldProxy);
-    }
+    if (!empty($video['thumbnail'])) storageDelete($video['thumbnail'], 'thumbnails');
+    if (!empty($video['proxy'])) storageDelete($video['proxy'], 'proxies');
     // Captions describe the old clip — drop them so they don't carry over to a
     // different replacement file.
     foreach (($video['captions'] ?? []) as $c) {
@@ -3093,7 +3102,7 @@ if ($method === 'PUT' && matchRoute('/api/admin/client/galleries/{gid}/items/{ii
     $video['capturedAt'] = galleryCaptureTime($destPath, $isPhoto ? 'photo' : 'video');
     $video['thumbnail'] = null;
     $video['proxy'] = null;
-    unset($video['duration'], $video['width'], $video['height'], $video['captions']);
+    unset($video['duration'], $video['width'], $video['height'], $video['captions'], $video['proxySize']);
 
     if ($isPhoto) {
         $meta = probeImage($destPath);
@@ -3103,6 +3112,8 @@ if ($method === 'PUT' && matchRoute('/api/admin/client/galleries/{gid}/items/{ii
         generatePhotoThumbnail($destPath, THUMBS_DIR . '/' . $thumbFilename);
         generatePhotoProxy($destPath, PROXY_DIR . '/' . $proxyFilename);
         fileCrc32(PROXY_DIR . '/' . $proxyFilename);
+        $video['proxySize'] = (int)@filesize(PROXY_DIR . '/' . $proxyFilename);
+        storageOffloadDerivatives($thumbFilename, $proxyFilename);
         $video['thumbnail'] = $thumbFilename;
         $video['proxy'] = $proxyFilename;
     } else {
@@ -3135,14 +3146,8 @@ if ($method === 'DELETE' && matchRoute('/api/admin/client/galleries/{gid}/items/
     if ($idx === null) respondError('Not found', 404);
 
     storageDelete($removed['filename']);
-    if (!empty($removed['thumbnail'])) {
-        $thumbPath = THUMBS_DIR . '/' . $removed['thumbnail'];
-        if (file_exists($thumbPath)) unlink($thumbPath);
-    }
-    if (!empty($removed['proxy'])) {
-        $proxyPath = PROXY_DIR . '/' . $removed['proxy'];
-        if (file_exists($proxyPath)) unlink($proxyPath);
-    }
+    if (!empty($removed['thumbnail'])) storageDelete($removed['thumbnail'], 'thumbnails');
+    if (!empty($removed['proxy'])) storageDelete($removed['proxy'], 'proxies');
     foreach (($removed['captions'] ?? []) as $c) {
         if (!empty($c['filename'])) {
             $capPath = CAPTIONS_DIR . '/' . $c['filename'];
@@ -3279,6 +3284,7 @@ function importMediaFile(string $gid, string $srcPath, string $originalName): ?a
         // miss just leaves the item without one.
         $thumbFilename = $item['id'] . '.jpg';
         if (generateVideoThumbnail($destPath, THUMBS_DIR . '/' . $thumbFilename)) {
+            storageOffload($thumbFilename, 'thumbnails');
             $item['thumbnail'] = $thumbFilename;
             jsonUpdate(galleryDir($gid) . '/videos.json', function ($videos) use ($item) {
                 foreach ($videos as &$v) {
@@ -3432,8 +3438,13 @@ if ($method === 'POST' && matchRoute('/api/admin/client/galleries/{gid}/probe', 
     $updated = 0;
 
     foreach ($videos as &$item) {
-        $filePath = UPLOADS_DIR . '/' . $item['filename'];
-        if (!file_exists($filePath)) continue;
+        // Only items missing metadata need the file; an original in the bucket
+        // is fetched to a temp file for them and for nobody else.
+        $kind = $item['type'] ?? '';
+        if (!(($kind === 'video' && empty($item['duration'])) || ($kind === 'photo' && empty($item['width'])))) continue;
+        $copy = storageLocalCopy((string)($item['filename'] ?? ''));
+        if (!$copy) continue;
+        $filePath = $copy[0];
 
         if (($item['type'] ?? '') === 'video' && empty($item['duration'])) {
             $meta = probeVideo($filePath);
@@ -3453,15 +3464,18 @@ if ($method === 'POST' && matchRoute('/api/admin/client/galleries/{gid}/probe', 
             if (empty($item['thumbnail'])) {
                 $thumbFilename = $item['id'] . '.jpg';
                 generatePhotoThumbnail($filePath, THUMBS_DIR . '/' . $thumbFilename);
+                storageOffload($thumbFilename, 'thumbnails');
                 $item['thumbnail'] = $thumbFilename;
             }
             if (empty($item['proxy'])) {
                 $proxyFilename = $item['id'] . '_proxy.jpg';
                 generatePhotoProxy($filePath, PROXY_DIR . '/' . $proxyFilename);
+                storageOffload($proxyFilename, 'proxies');
                 $item['proxy'] = $proxyFilename;
                 $updated++;
             }
         }
+        if ($copy[1]) @unlink($copy[0]);
     }
     unset($item);
 
@@ -3661,7 +3675,7 @@ if ($method === 'GET' && matchRoute('/api/client/galleries/{token}/download/{ite
     $variant = 'original';
     if (galleryDownloadVariant($gallery, $_GET['size'] ?? '') === 'web'
         && ($video['type'] ?? '') === 'photo' && !empty($video['proxy'])
-        && is_file(PROXY_DIR . '/' . $video['proxy'])) {
+        && storageHas($video['proxy'], 'proxies')) {
         $served = PROXY_DIR . '/' . $video['proxy'];
         $servedExt = 'jpg';
         $publicUri = null;
@@ -3676,6 +3690,7 @@ if ($method === 'GET' && matchRoute('/api/client/galleries/{token}/download/{ite
     // An original that lives in the bucket is fetched from there directly: the
     // bytes never cross this server. (The web-size proxy is still local.)
     if ($variant === 'original') storageRedirectIfRemote($video['filename'], $downloadName);
+    else storageRedirectIfRemote($video['proxy'], $downloadName, 'proxies');
 
     // Streams without buffering so a big video isn't loaded into memory, and
     // hands files past the dynamic-response cap to the web server so they
@@ -3775,9 +3790,10 @@ if (($method === 'GET' || $method === 'HEAD') && matchRoute('/api/client/galleri
         $entry = $part['entries'][0];
         $isProxy = ($entry['dir'] ?? '') === 'proxies';
         $path = ($isProxy ? PROXY_DIR : UPLOADS_DIR) . '/' . basename($entry['file']);
-        if (!is_file($path) && ($isProxy || !storageIsRemoteOnly($entry['file']))) respondError('Not found', 404);
+        $area = $isProxy ? 'proxies' : 'uploads';
+        if (!is_file($path) && !storageIsRemoteOnly($entry['file'], $area)) respondError('Not found', 404);
         recordItemDownload(galleryStatsPath($gallery['id']), $entry['id'] ?? '', $isProxy ? 'web' : 'original');
-        if (!$isProxy) storageRedirectIfRemote($entry['file'], basename($entry['name']));
+        storageRedirectIfRemote($entry['file'], basename($entry['name']), $area);
         sendStaticFile($path, basename($entry['name']), 'application/octet-stream', $isProxy ? null : staticUploadUrl($entry['file']));
     }
 
@@ -3832,7 +3848,10 @@ if ($method === 'GET' && matchRoute('/api/client/galleries/{token}/preview/{item
     $path = galleryOptions($gallery)['watermark'] ? galleryWatermarkedPreview($gallery, $item, $params['kind']) : null;
     if (!$path) {
         $name = $params['kind'] === 'thumb' ? ($item['thumbnail'] ?? '') : ($item['proxy'] ?? '');
-        $path = ($params['kind'] === 'thumb' ? THUMBS_DIR : PROXY_DIR) . '/' . basename((string)$name);
+        $area = $params['kind'] === 'thumb' ? 'thumbnails' : 'proxies';
+        $path = storageLocalPath((string)$name, $area);
+        // Unstamped, so the bucket can serve it directly.
+        if ($name !== '' && !is_file($path)) storageRedirectIfRemote((string)$name, null, $area);
         if ($name === '' || !is_file($path)) respondError('Not found', 404);
     }
     header('Content-Type: image/jpeg');
@@ -4510,7 +4529,7 @@ function packageGalleryFiles($gallery, $prefix, array &$used, bool $web = false)
         $base = UPLOADS_DIR;
         // Web size: a photo's 2048px proxy. Videos have no web version and
         // travel as the original.
-        if ($web && ($v['type'] ?? '') === 'photo' && !empty($v['proxy']) && is_file(PROXY_DIR . '/' . $v['proxy'])) {
+        if ($web && ($v['type'] ?? '') === 'photo' && !empty($v['proxy']) && storageHas($v['proxy'], 'proxies')) {
             $file = $v['proxy'];
             $dir = 'proxies';
             $base = PROXY_DIR;
@@ -4518,13 +4537,10 @@ function packageGalleryFiles($gallery, $prefix, array &$used, bool $web = false)
         $path = $base . '/' . $file;
         // Originals may live in the bucket (STORAGE=r2); the item's recorded
         // size stands in for a stat so planning stays off the network.
-        if ($base === UPLOADS_DIR) {
-            $stat = storageStat($file, isset($v['size']) ? (int)$v['size'] : null);
-            if (!$stat) continue;
-        } else {
-            if (!is_file($path)) continue;
-            $stat = ['size' => (int)filesize($path), 'mtime' => (int)@filemtime($path) ?: time()];
-        }
+        $area = $base === PROXY_DIR ? 'proxies' : 'uploads';
+        $known = $area === 'proxies' ? ($v['proxySize'] ?? null) : ($v['size'] ?? null);
+        $stat = storageStat($file, $known !== null ? (int)$known : null, $area);
+        if (!$stat) continue;
         // A gallery that hides titles from clients has blank ones; name the
         // entry after the uploaded file instead of "p_1a2b_proxy".
         $title = trim((string)($v['title'] ?? ''));
@@ -5142,12 +5158,15 @@ function streamZipOfEntries(array $planned, string $filename) {
         // Allowlisted directories only — never an arbitrary path from a manifest.
         $base = ['captions' => CAPTIONS_DIR, 'proxies' => PROXY_DIR][$e['dir'] ?? ''] ?? UPLOADS_DIR;
         $path = $base . '/' . basename($e['file']);
-        $remote = $base === UPLOADS_DIR && !is_file($path) && storageIsRemoteOnly($e['file']);
+        $area = $base === PROXY_DIR ? 'proxies' : 'uploads';
+        $remote = in_array($area, ['uploads', 'proxies'], true) && $base !== CAPTIONS_DIR
+            && !is_file($path) && storageIsRemoteOnly($e['file'], $area);
         if ($remote) {
             // In the bucket: stored keys never change, so the planned size is
             // trusted rather than re-stated over the network.
             $size = (int)$e['size'];
             $e['remote'] = true;
+            $e['area'] = $area;
             $e['path'] = $path;
         } else {
             if (!is_file($path)) { $planIntact = false; continue; }
@@ -5157,7 +5176,7 @@ function streamZipOfEntries(array $planned, string $filename) {
         }
         // Cached from upload time. A file predating the cache is hashed here,
         // once, and every later download of it is fast.
-        $e['crc'] = $remote ? storageCrc32($e['file'], $size) : fileCrc32($path);
+        $e['crc'] = $remote ? storageCrc32($e['file'], $size, $area) : fileCrc32($path);
         if ($e['crc'] === null) { $planIntact = false; continue; }
         $entries[] = $e;
     }
@@ -5179,7 +5198,7 @@ function streamZipOfEntries(array $planned, string $filename) {
 
         if (!empty($e['remote'])) {
             // Bucket -> socket, curl writing straight into the output stream.
-            $written = storageStreamTo($e['file'], $out, $e['size']);
+            $written = storageStreamTo($e['file'], $out, $e['size'], $e['area']);
         } else {
             $fp = fopen($e['path'], 'rb');
             if ($fp === false) continue;

@@ -2,15 +2,18 @@
 
 ## Status
 - Done: `lib/s3.php` (SigV4 client), `lib/storage.php` + `index.php` wiring
-  for **originals** under `STORAGE=r2`: offload after processing, signed
-  `/uploads/<name>` redirect, single-file and package downloads as signed
-  redirects, "Download all" zips streamed from the bucket, delete. Verified
-  end to end against MinIO; not yet against real R2.
-- Not done: thumbnails/proxies/captions/logo/portfolio in the bucket,
-  direct-to-R2 browser uploads, importer-specific handling, migration script,
-  nginx template, backups. Gated-gallery URLs are still derivable from the
-  stored filename via `/uploads/<name>` (same exposure as today); closing that
-  means signing inside the API payloads and dropping the redirect route.
+  under `STORAGE=r2` for **client-gallery originals, thumbnails and proxies**:
+  offload after processing, signed redirects for `/uploads/`, `/thumbnails/` and
+  `/proxies/` (answered before the normal bootstrap, so hundreds per page stay
+  cheap), single-file, web-size and package downloads as signed redirects,
+  zips streamed from the bucket, watermarked previews, delete. Verified end to
+  end against MinIO; not yet against real R2.
+- Not done: portfolio (originals and derivatives), captions/logo, direct-to-R2
+  browser uploads, migration script, nginx template, backups. Watermarked
+  preview copies (`site-data/wm-cache/`) are still cached on local disk and
+  grow with use. Gated-gallery URLs are still derivable from the stored
+  filename (same exposure as today); closing that means signing inside the API
+  payloads and dropping the redirect.
 - Rollback caveat: offload deletes the local copy, so `STORAGE=local` only
   works for files still on disk. Rolling back after cutover needs the files
   copied back (`rclone copy`) first.

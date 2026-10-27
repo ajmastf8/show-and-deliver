@@ -108,7 +108,7 @@ if (devDenied($root, $rel)) return devDeny();
 
 // An original missing from disk (STORAGE=r2) goes to PHP for a signed redirect,
 // as the matching .htaccess rule does.
-if (preg_match('#^uploads/[^/]+$#', $rel) && !is_file("$root/site-data/$rel")) {
+if (preg_match('#^(uploads|thumbnails|proxies)/[^/]+$#', $rel) && !is_file("$root/site-data/$rel")) {
     require "$root/index.php";
     return true;
 }

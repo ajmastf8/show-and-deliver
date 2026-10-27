@@ -53,7 +53,10 @@ function storageClient(): S3Client {
     return $client;
 }
 
-const STORAGE_AREAS = ['uploads', 'thumbnails', 'proxies'];
+// 'portfolio' holds portfolio originals, keyed by item id ("p_x.jpg"), never by
+// folder path: renaming or moving a gallery in the folder tree then needs no
+// change in the bucket. Their folder keeps a zero-byte placeholder of the file.
+const STORAGE_AREAS = ['uploads', 'thumbnails', 'proxies', 'portfolio'];
 
 function storageArea(string $area): string {
     if (!in_array($area, STORAGE_AREAS, true)) throw new InvalidArgumentException("Unknown storage area: $area");
@@ -114,10 +117,21 @@ function storageWindowRemaining(): int {
  * file stays and keeps serving, and the failure is logged.
  */
 function storageOffload(string $stored, string $area = 'uploads'): bool {
+    return storageOffloadFile(storageLocalPath($stored, $area), $stored, $area, 'delete');
+}
+
+/**
+ * Same, for a file at any path. $after says what becomes of the local file once
+ * the upload is verified: 'delete' removes it; 'stub' empties it in place,
+ * keeping its name and modification time (portfolio folders are the portfolio's
+ * structure, so the entry has to stay where it is); 'keep' leaves it for the
+ * caller to deal with after recording the object somewhere.
+ */
+function storageOffloadFile(string $path, string $stored, string $area, string $after): bool {
     if (!storageRemote()) return false;
-    $path = storageLocalPath($stored, $area);
     if (!is_file($path)) return false;
     $size = (int)filesize($path);
+    if ($size === 0) return false;
     try {
         $c = storageClient();
         $key = storageKey($stored, $area);
@@ -130,12 +144,21 @@ function storageOffload(string $stored, string $area = 'uploads'): bool {
         if (!$head || $head['size'] !== $size) {
             throw new S3Exception("Size mismatch after upload of $stored (local $size, remote " . ($head['size'] ?? 'missing') . ')');
         }
-        @unlink($path);
+        if ($after === 'stub') storageMakeStub($path);
+        elseif ($after === 'delete') @unlink($path);
         return true;
     } catch (Throwable $e) {
         error_log('storageOffload(' . $stored . ') failed, keeping local copy: ' . $e->getMessage());
         return false;
     }
+}
+
+/** Empty a file in place, keeping its name, mode and modification time. */
+function storageMakeStub(string $path): void {
+    $mtime = (int)@filemtime($path);
+    $fh = @fopen($path, 'wb');
+    if ($fh) fclose($fh);
+    if ($mtime) @touch($path, $mtime);
 }
 
 /** Server-side multipart for files past the single-PUT ceiling, 64 MiB parts. */

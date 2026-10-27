@@ -116,6 +116,12 @@ if (preg_match('#^(uploads|thumbnails|proxies)/[^/]+$#', $rel) && !is_file("$roo
 foreach (['uploads', 'thumbnails', 'proxies', 'captions', 'logo'] as $d) {
     if (strpos($rel, "$d/") === 0) { $rel = "site-data/$rel"; break; }
 }
+// An empty placeholder (portfolio media in the bucket) goes to PHP for a redirect.
+if (strpos($rel, 'media/') === 0 && (!is_file("$root/site-data/portfolio/" . substr($rel, 6)) || filesize("$root/site-data/portfolio/" . substr($rel, 6)) === 0)
+    && !is_dir("$root/site-data/portfolio/" . substr($rel, 6))) {
+    require "$root/index.php";
+    return true;
+}
 if (strpos($rel, 'media/') === 0) $rel = 'site-data/portfolio/' . substr($rel, 6);
 if (devDenied($root, $rel)) return devDeny();
 

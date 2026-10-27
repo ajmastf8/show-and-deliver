@@ -54,6 +54,9 @@ define('CRC_CACHE_PATH', DATA_DIR . '/crc.json');
 define('PORTFOLIO_DIR', SITE_DATA . '/portfolio');
 define('PORTFOLIO_TRASH_DIR', SITE_DATA . '/portfolio-trash');
 define('PORTFOLIO_PROCESS_SLICE_SECONDS', 8);
+// Files up to this size get a sha256 when they move to the bucket, for the duplicate
+// finder. Up here with the other constants: upload routes earlier in the file use it.
+define('PORTFOLIO_HASH_MAX_BYTES', 256 * 1024 * 1024);
 // A file younger than this may still be arriving over FTP. It is listed as
 // pending and left alone, so no thumbnail is ever cut from a truncated upload.
 define('PORTFOLIO_SETTLE_SECONDS', 60);
@@ -185,10 +188,27 @@ require_once __DIR__ . '/lib/storage.php';
 // window rolls over, so a browser asks at most once per window per file; players
 // then Range-request the bucket directly and the bytes never cross this server.
 if (in_array($_SERVER['REQUEST_METHOD'] ?? '', ['GET', 'HEAD'], true)
-    && preg_match('#^/(uploads|thumbnails|proxies)/([^/?]+)#', (string)parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH), $storageHit)) {
+    && preg_match('#^/(uploads|thumbnails|proxies|media)/(.+)$#', (string)parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH), $storageHit)) {
     $storageName = rawurldecode($storageHit[2]);
-    $storageUrl = ($storageName === basename($storageName) && $storageName[0] !== '.')
-        ? storageUrl($storageName, null, $storageHit[1]) : null;
+    $storageUrl = null;
+    if ($storageHit[1] === 'media') {
+        // Portfolio media: /media/<Category>/<Gallery>/<file>. A file whose bytes
+        // are in the bucket is only a placeholder here; the gallery's sidecar
+        // names the object. Dot segments never resolve, so this cannot be
+        // walked out of the portfolio folder or onto its sidecars.
+        $segs = explode('/', $storageName);
+        $ok = true;
+        foreach ($segs as $seg) { if ($seg === '' || $seg[0] === '.') { $ok = false; break; } }
+        if ($ok && storageRemote()) {
+            $file = array_pop($segs);
+            $galDir = PORTFOLIO_DIR . ($segs ? '/' . implode('/', $segs) : '');
+            $sidecar = is_dir($galDir) ? jsonRead($galDir . '/.gallery.json') : null;
+            $remote = is_array($sidecar) ? ($sidecar['items'][$file]['remote'] ?? null) : null;
+            if (is_string($remote) && $remote !== '') $storageUrl = storageUrl($remote, null, 'portfolio');
+        }
+    } elseif (strpos($storageName, '/') === false && $storageName[0] !== '.') {
+        $storageUrl = storageUrl($storageName, null, $storageHit[1]);
+    }
     if ($storageUrl === null) {
         http_response_code(404);
         header('Content-Type: text/plain');
@@ -1102,6 +1122,17 @@ function portfolioItemXmp($path) {
 // Everything the admin item page shows for one file.
 function portfolioItemMeta($gal, $file, array $it) {
     $path = $gal['dir'] . '/' . $file;
+    $remoteBytes = null;
+    $tempCopy = null;
+    if (portfolioItemIsRemote($it, $path)) {
+        // In the bucket: the recorded size stands in for the file's, and a photo
+        // is fetched once to read its EXIF/XMP from.
+        $remoteBytes = (int)($it['size'] ?? 0);
+        if (($it['type'] ?? '') === 'photo' && ($c = storageLocalCopy((string)$it['remote'], 'portfolio'))) {
+            $tempCopy = $c[0];
+            $path = $c[0];
+        }
+    }
     $w = (int)($it['width'] ?? 0);
     $h = (int)($it['height'] ?? 0);
     if (($it['type'] ?? '') === 'photo') {
@@ -1111,23 +1142,24 @@ function portfolioItemMeta($gal, $file, array $it) {
     $facts = [
         'file' => $file,
         'type' => $it['type'] ?? 'photo',
-        'bytes' => (int)@filesize($path),
+        'bytes' => $remoteBytes ?? (int)@filesize($path),
         'width' => $w,
         'height' => $h,
         'addedAt' => $it['addedAt'] ?? null,
-        'mtime' => (int)@filemtime($path),
+        'mtime' => (int)($it['mtime'] ?? 0) ?: (int)@filemtime($path),
         'visible' => ($it['visible'] ?? true) !== false,
         'cover' => (($gal['sidecar']['cover'] ?? null) === $file),
     ];
     if (($it['type'] ?? '') === 'video' && function_exists('mp4DurationSeconds')) {
-        $facts['duration'] = mp4DurationSeconds($path);
+        $facts['duration'] = $remoteBytes !== null ? (float)($it['duration'] ?? 0) : mp4DurationSeconds($path);
     }
     $meta = [
         'facts' => $facts,
-        'exif' => portfolioItemExif($path),
-        'xmp' => portfolioItemXmp($path),
+        'exif' => $remoteBytes !== null && $tempCopy === null ? [] : portfolioItemExif($path),
+        'xmp' => $remoteBytes !== null && $tempCopy === null ? [] : portfolioItemXmp($path),
         'gallery' => ['id' => $gal['id'], 'title' => portfolioTitle($gal)],
     ];
+    if ($tempCopy !== null) @unlink($tempCopy);
     if (!empty($it['id'])) {
         $meta['thumb'] = '/thumbnails/' . $it['id'] . '.jpg';
         $meta['proxy'] = '/proxies/' . $it['id'] . '_proxy.jpg';
@@ -6148,8 +6180,9 @@ function portfolioScanGallery($dir, array $trusted = []) {
 function portfolioReconcileGallery($dir, $folder, array $takenSlugs, array $trusted = [], array $slugPrefix = []) {
     $scan = portfolioScanGallery($dir, $trusted);
     $removedIds = [];
+    $removedRemote = [];
     $psMeta = portfolioPhotoshelterMeta($dir);
-    $g = portfolioSidecarUpdate("$dir/.gallery.json", function ($g) use ($scan, $folder, $takenSlugs, &$removedIds, $dir, $psMeta) {
+    $g = portfolioSidecarUpdate("$dir/.gallery.json", function ($g) use ($scan, $folder, $takenSlugs, &$removedIds, &$removedRemote, $dir, $psMeta) {
         $g['version'] = 1;
         if (empty($g['id'])) $g['id'] = generateId('pg_');
         if (empty($g['slug']) || in_array($g['slug'], $takenSlugs, true)) {
@@ -6183,7 +6216,11 @@ function portfolioReconcileGallery($dir, $folder, array $takenSlugs, array $trus
         if (count($missing) === 1 && count($new) === 1) {
             $old = array_key_first($missing);
             $arrived = array_key_first($new);
-            if ((int)($items[$old]['size'] ?? -1) === $new[$arrived]['size']
+            // A renamed placeholder (see portfolioOffloadItem) is zero bytes
+            // whatever the picture weighs, so it matches on being empty.
+            $sameSize = (int)($items[$old]['size'] ?? -1) === $new[$arrived]['size']
+                || (!empty($items[$old]['remote']) && $new[$arrived]['size'] === 0);
+            if ($sameSize
                 && strcasecmp(pathinfo($old, PATHINFO_EXTENSION), pathinfo($arrived, PATHINFO_EXTENSION)) === 0) {
                 $items[$arrived] = $items[$old];
                 unset($items[$old]);
@@ -6209,11 +6246,22 @@ function portfolioReconcileGallery($dir, $folder, array $takenSlugs, array $trus
         foreach ($items as $name => &$it) {
             $f = $present[$name];
             $it['type'] = $f['type'];
+            // A zero-byte file whose item lives in the bucket is the placeholder
+            // for it, not an empty upload: keep what the sidecar knows.
+            $stub = $f['size'] === 0 && !empty($it['remote']);
+            if (!$f['settling'] && !$stub && !empty($it['remote'])
+                && ($f['size'] !== (int)($it['size'] ?? 0) || $f['mtime'] !== (int)($it['mtime'] ?? 0))) {
+                // Real bytes arrived over the placeholder: the file was replaced.
+                // Forget the old object; the new file is processed and pushed
+                // like any other.
+                $removedRemote[] = $it['remote'];
+                unset($it['remote'], $it['sha256']);
+            }
             if (!$f['settling']) {
-                $it['size'] = $f['size'];
+                if (!$stub) $it['size'] = $f['size'];
                 $it['mtime'] = $f['mtime'];
                 // Read once: 0 records "no EXIF date", so it is not re-read.
-                if (!array_key_exists('capturedAt', $it) && $f['type'] === 'photo') {
+                if (!array_key_exists('capturedAt', $it) && $f['type'] === 'photo' && !$stub) {
                     $it['capturedAt'] = portfolioItemCaptureTime($dir . '/' . $name);
                 }
                 // Every rescan, not just once: an empty caption box might mean
@@ -6221,7 +6269,7 @@ function portfolioReconcileGallery($dir, $folder, array $takenSlugs, array $trus
                 // cleared it", and there's no way to tell those apart. Filling
                 // it back in from the file's own XMP whenever it's blank is the
                 // simpler, more predictable rule of the two.
-                if ($f['type'] === 'photo' && trim((string)($it['description'] ?? '')) === '') {
+                if ($f['type'] === 'photo' && !$stub && trim((string)($it['description'] ?? '')) === '') {
                     $xmp = portfolioItemXmp($dir . '/' . $name);
                     if (!empty($xmp['Description'])) $it['description'] = $xmp['Description'];
                 }
@@ -6252,10 +6300,11 @@ function portfolioReconcileGallery($dir, $folder, array $takenSlugs, array $trus
         if ($g['cover'] !== null && !isset($items[$g['cover']]) && !isset($refs[$g['cover']])) $g['cover'] = null;
         return $g;
     });
-    foreach ($removedIds as $id) {
-        @unlink(THUMBS_DIR . "/$id.jpg");
-        @unlink(PROXY_DIR . "/{$id}_proxy.jpg");
-    }
+    foreach ($removedIds as $id) portfolioDropDerivatives($id);
+    // Only a replaced file frees its old object here. A file that merely
+    // vanished may be sitting in the trash, so its object waits for the trash
+    // to be emptied (see portfolioPurgeRemote()).
+    foreach ($removedRemote as $stored) storageDelete($stored, 'portfolio');
     // Strict kinds: a gallery holds media, a collection holds galleries. A
     // folder with both is a gallery — the nested folders are flagged, not shown,
     // so a gallery can never contain another gallery. A folder with subfolders
@@ -6595,9 +6644,9 @@ function portfolioItemTasks($dir, $name, array $it) {
     if ($mtime === 0 || (int)@filemtime("$dir/$name") !== $mtime) return $t;
     if ((int)($it['error'] ?? 0) === $mtime) return $t;
     $id = $it['id'];
-    $thumbOk = !empty($it['thumb']) && is_file(THUMBS_DIR . "/$id.jpg");
+    $thumbOk = !empty($it['thumb']) && storageHas("$id.jpg", 'thumbnails');
     if ($it['type'] === 'photo') {
-        $t['work'] = !$thumbOk || !is_file(PROXY_DIR . "/{$id}_proxy.jpg")
+        $t['work'] = !$thumbOk || !storageHas("{$id}_proxy.jpg", 'proxies')
             || (int)($it['thumb'] ?? 0) !== $mtime || (int)($it['proxy'] ?? 0) !== $mtime;
         return $t;
     }
@@ -6612,9 +6661,27 @@ function portfolioItemTasks($dir, $name, array $it) {
     return $t;
 }
 
+// sha256 of an item's bytes: recorded when it went to the bucket, else read.
+function portfolioFileHash($path, array $it) {
+    if (portfolioItemIsRemote($it, $path)) return !empty($it['sha256']) ? (string)$it['sha256'] : false;
+    return @hash_file('sha256', $path);
+}
+
 // Does one item's server-side work and returns the sidecar fields to patch.
 function portfolioProcessItem($dir, $name, array $it) {
     $path = "$dir/$name";
+    if (!portfolioItemIsRemote($it, $path)) return portfolioProcessItemFile($dir, $name, $it, $path);
+    // The bytes are in the bucket: work from a temporary copy.
+    $copy = storageLocalCopy((string)$it['remote'], 'portfolio');
+    if (!$copy) return ['error' => (int)$it['mtime']];
+    try {
+        return portfolioProcessItemFile($dir, $name, $it, $copy[0]);
+    } finally {
+        if ($copy[1]) @unlink($copy[0]);
+    }
+}
+
+function portfolioProcessItemFile($dir, $name, array $it, $path) {
     $id = $it['id'];
     $mtime = (int)$it['mtime'];
     if ($it['type'] === 'photo') {
@@ -6662,6 +6729,55 @@ function portfolioPatchItem($dir, $name, array $patch) {
         }
         return $g;
     });
+}
+
+// --- Bucket storage (STORAGE=r2) ---
+//
+// Once an item is processed, its file goes to the bucket as portfolio/<item id>.<ext>
+// and the folder keeps a zero-byte placeholder with the same name and mtime. The
+// folder tree, sidecars, renames, moves, trash and FTP all keep working on the
+// placeholders; only reading a file's bytes goes to the bucket. The sidecar item
+// records `remote` (the stored name), the real `size`, and a `sha256` for the
+// duplicate finder (skipped for very large files).
+
+// Is this entry a placeholder for an object in the bucket?
+function portfolioItemIsRemote(array $it, string $path): bool {
+    return !empty($it['remote']) && is_file($path) && filesize($path) === 0;
+}
+
+// Pushes one processed item to the bucket and leaves a placeholder behind.
+// Never throws; on any failure the real file stays and keeps working.
+function portfolioOffloadItem($dir, $name, array $it) {
+    if (!storageRemote() || empty($it['id'])) return;
+    $path = "$dir/$name";
+    if (!is_file($path)) return;
+    $size = (int)filesize($path);
+    $mtime = (int)($it['mtime'] ?? 0);
+    // Only a settled file whose server-side work is finished.
+    if ($size === 0 || $mtime === 0 || (int)@filemtime($path) !== $mtime) return;
+    $done = $it['type'] === 'photo'
+        ? ((int)($it['thumb'] ?? 0) === $mtime && (int)($it['proxy'] ?? 0) === $mtime)
+        : ((int)($it['metaOf'] ?? 0) === $mtime);
+    if (!$done) return;
+
+    $stored = $it['id'] . '.' . strtolower(pathinfo($name, PATHINFO_EXTENSION));
+    if (!empty($it['remote'])) {
+        // A previous pass uploaded and recorded it but stopped before emptying
+        // the file. Finish, once the object is confirmed.
+        try {
+            $head = storageClient()->head(storageKey($it['remote'], 'portfolio'));
+        } catch (Throwable $e) {
+            return;
+        }
+        if ($head && $head['size'] === $size) storageMakeStub($path);
+        return;
+    }
+    $sha = $size <= PORTFOLIO_HASH_MAX_BYTES ? @hash_file('sha256', $path) : false;
+    // Upload first, record second, empty the file last: a crash in between
+    // leaves a real file that still works and the next pass finishes the job.
+    if (!storageOffloadFile($path, $stored, 'portfolio', 'keep')) return;
+    portfolioPatchItem($dir, $name, ['remote' => $stored, 'size' => $size, 'sha256' => $sha ?: null]);
+    storageMakeStub($path);
 }
 
 // Builds missing or stale derivatives for up to $sliceSeconds, starting with
@@ -6719,6 +6835,19 @@ function portfolioProcess($galleryId, $sliceSeconds) {
                 $it = $g['items'][$name] ?? $it;
                 $t = portfolioItemTasks($gal['dir'], $name, $it);
             }
+            // With STORAGE=r2 this is also how an existing library moves over:
+            // every pass picks up whatever is still on disk. Uploads take time,
+            // so they respect the slice like the processing does.
+            if (storageRemote() && !empty($it['id'])) {
+                storageOffloadDerivatives("{$it['id']}.jpg", "{$it['id']}_proxy.jpg");
+                $needsOffload = empty($it['remote']) || filesize($gal['dir'] . '/' . $name) > 0;
+                if ($needsOffload && !$t['work']) {
+                    if (microtime(true) - $start >= $sliceSeconds) $remaining++;
+                    else {
+                        portfolioOffloadItem($gal['dir'], $name, $it);
+                    }
+                }
+            }
             if ($t['capture']) {
                 $needsPoster[] = [
                     'galleryId' => $gal['id'],
@@ -6770,7 +6899,7 @@ function portfolioItemIsPublic(array $it) {
 // folder of fresh videos isn't invisible until someone opens the admin.
 function portfolioItemReady(array $it) {
     if (($it['type'] ?? '') !== 'photo') return true;
-    return !empty($it['thumb']) && is_file(THUMBS_DIR . "/{$it['id']}.jpg");
+    return !empty($it['thumb']) && storageHas("{$it['id']}.jpg", 'thumbnails');
 }
 
 // Follows a pick to the file it points at, in whichever gallery holds it.
@@ -6805,10 +6934,10 @@ function portfolioResolveKey($gal, $key) {
 
 function portfolioItemPayload($gal, $name, array $it) {
     $id = $it['id'];
-    $thumb = !empty($it['thumb']) && is_file(THUMBS_DIR . "/$id.jpg") ? "/thumbnails/$id.jpg?v={$it['thumb']}" : null;
+    $thumb = !empty($it['thumb']) && storageHas("$id.jpg", 'thumbnails') ? "/thumbnails/$id.jpg?v={$it['thumb']}" : null;
     $proxy = null;
     $proxyV = $it['type'] === 'photo' ? ($it['proxy'] ?? 0) : ($it['thumb'] ?? 0);
-    if ($proxyV && is_file(PROXY_DIR . "/{$id}_proxy.jpg")) $proxy = "/proxies/{$id}_proxy.jpg?v=$proxyV";
+    if ($proxyV && storageHas("{$id}_proxy.jpg", 'proxies')) $proxy = "/proxies/{$id}_proxy.jpg?v=$proxyV";
     $p = [
         'id' => $id,
         'type' => $it['type'],
@@ -6898,7 +7027,7 @@ function portfolioGalleryCover($cat, $gal) {
         $r = portfolioResolveKey($gal, (string)$key);
         if (!$r || !in_array($r['kind'], ['item', 'ref'], true)) continue;
         $it = $r['item'];
-        if (portfolioItemReady($it) && !empty($it['thumb']) && is_file(THUMBS_DIR . "/{$it['id']}.jpg")) {
+        if (portfolioItemReady($it) && !empty($it['thumb']) && storageHas("{$it['id']}.jpg", 'thumbnails')) {
             return "/thumbnails/{$it['id']}.jpg?v={$it['thumb']}";
         }
     }
@@ -7427,6 +7556,7 @@ if ($method === 'DELETE' && matchRoute('/api/admin/portfolio/trash/{name}', $uri
     if (portfolioIgnoredName($name)) respondError('Not found', 404);
     $path = PORTFOLIO_TRASH_DIR . '/' . $name;
     if (!file_exists($path)) respondError('Not found', 404);
+    portfolioPurgeRemote($path);
     is_dir($path) ? rrmdirTree($path) : @unlink($path);
     respond(['ok' => true]);
 }
@@ -7437,6 +7567,7 @@ if ($method === 'POST' && $uri === '/api/admin/portfolio/trash/empty') {
     foreach (@scandir(PORTFOLIO_TRASH_DIR) ?: [] as $name) {
         if (portfolioIgnoredName($name)) continue; // never delete .htaccess
         $path = PORTFOLIO_TRASH_DIR . '/' . $name;
+        portfolioPurgeRemote($path);
         is_dir($path) ? rrmdirTree($path) : @unlink($path);
         $count++;
     }
@@ -7499,6 +7630,13 @@ if ($method === 'GET' && $uri === '/api/admin/portfolio/duplicates') {
         foreach ($gal['sidecar']['items'] as $name => $it) {
             $path = $gal['dir'] . '/' . $name;
             if (!is_file($path)) continue;
+            // A placeholder weighs nothing; its real size and hash are recorded.
+            // One with no hash (too large to have been hashed) can't be compared.
+            if (portfolioItemIsRemote($it, $path)) {
+                if (empty($it['sha256'])) continue;
+                $bySize[(int)($it['size'] ?? 0)][] = ['cat' => $cat, 'gal' => $gal, 'file' => (string)$name, 'it' => $it, 'path' => $path];
+                continue;
+            }
             $bySize[(int)@filesize($path)][] = ['cat' => $cat, 'gal' => $gal, 'file' => (string)$name, 'it' => $it, 'path' => $path];
         }
     }
@@ -7507,7 +7645,7 @@ if ($method === 'GET' && $uri === '/api/admin/portfolio/duplicates') {
         if (count($files) < 2) continue;
         $byHash = [];
         foreach ($files as $f) {
-            $h = @hash_file('sha256', $f['path']);
+            $h = portfolioItemIsRemote($f['it'], $f['path']) ? $f['it']['sha256'] : @hash_file('sha256', $f['path']);
             if ($h !== false) $byHash[$h][] = $f;
         }
         foreach ($byHash as $h => $fs) {
@@ -7535,7 +7673,7 @@ if ($method === 'POST' && $uri === '/api/admin/portfolio/duplicates/link') {
     if (!isset($kGal['sidecar']['items'][$keepF]) || !is_file($kGal['dir'] . '/' . $keepF)) {
         respondError('The kept file is gone', 404);
     }
-    $keepHash = @hash_file('sha256', $kGal['dir'] . '/' . $keepF);
+    $keepHash = portfolioFileHash($kGal['dir'] . '/' . $keepF, $kGal['sidecar']['items'][$keepF]);
     $linked = 0;
     foreach ((array)($in['link'] ?? []) as $l) {
         $gid = (string)($l['galleryId'] ?? '');
@@ -7545,7 +7683,7 @@ if ($method === 'POST' && $uri === '/api/admin/portfolio/duplicates/link') {
         $it = $gal['sidecar']['items'][$file] ?? null;
         if (!$it || !is_file($gal['dir'] . '/' . $file)) continue;
         // Only link files that really are the same bytes.
-        if ($keepHash === false || @hash_file('sha256', $gal['dir'] . '/' . $file) !== $keepHash) continue;
+        if ($keepHash === false || portfolioFileHash($gal['dir'] . '/' . $file, $it) !== $keepHash) continue;
         $refKey = generateId('r_');
         $ref = ['gallery' => $kGal['id'], 'file' => $keepF, 'visible' => ($it['visible'] ?? true) !== false];
         if (!empty($it['title'])) $ref['title'] = (string)$it['title'];
@@ -7561,7 +7699,7 @@ if ($method === 'POST' && $uri === '/api/admin/portfolio/duplicates/link') {
             return $g;
         });
         if (!empty($it['id'])) portfolioDropDerivatives($it['id']);
-        portfolioTrash($gal['dir'] . '/' . $file, $file);
+        portfolioTrashItem($gal['dir'], $file, $it, $file);
         $linked++;
     }
     portfolioTree(true);
@@ -7633,15 +7771,60 @@ function portfolioUniqueChildName($dir, $name) {
 // owner's pictures, so they move to site-data/portfolio-trash/ instead.
 function portfolioTrash($path, $label = '') {
     if (!file_exists($path)) return true;
+    return portfolioTrashTo($path, $label) !== false;
+}
+
+// Same, returning where the entry went (false on failure).
+function portfolioTrashTo($path, $label = '') {
     if (!is_dir(PORTFOLIO_TRASH_DIR)) @mkdir(PORTFOLIO_TRASH_DIR, 0755, true);
     denyWebAccess(PORTFOLIO_TRASH_DIR);
     $name = date('Ymd-His') . '-' . portfolioSafeName($label !== '' ? $label : basename($path));
-    return @rename($path, PORTFOLIO_TRASH_DIR . '/' . portfolioUniqueChildName(PORTFOLIO_TRASH_DIR, $name));
+    $dest = PORTFOLIO_TRASH_DIR . '/' . portfolioUniqueChildName(PORTFOLIO_TRASH_DIR, $name);
+    return @rename($path, $dest) ? $dest : false;
+}
+
+// Trashes one item's file. A placeholder is all that goes to the trash, so a
+// dot-named note beside it (invisible in the trash listing) remembers the bucket
+// object; emptying the trash is what finally deletes it. Until then a deleted
+// item can still be restored by hand.
+function portfolioTrashItem($dir, $name, array $it, $label = '') {
+    $path = "$dir/$name";
+    $remote = !empty($it['remote']) ? (string)$it['remote'] : '';
+    $dest = file_exists($path) ? portfolioTrashTo($path, $label) : false;
+    if ($dest !== false && $remote !== '') {
+        @file_put_contents(dirname($dest) . '/.' . basename($dest) . '.remote',
+            json_encode(['remote' => $remote, 'id' => $it['id'] ?? '']));
+    }
+    return $dest !== false;
+}
+
+// Deletes the bucket objects a trash entry stands for, just before the entry
+// itself is removed: the note beside a trashed file, or every sidecar inside a
+// trashed folder. Thumbnails and proxies of those items go with them.
+function portfolioPurgeRemote($path) {
+    if (!storageRemote()) return;
+    $note = dirname($path) . '/.' . basename($path) . '.remote';
+    if (is_file($note)) {
+        $n = jsonRead($note);
+        if (!empty($n['remote'])) storageDelete((string)$n['remote'], 'portfolio');
+        if (!empty($n['id'])) portfolioDropDerivatives((string)$n['id']);
+        @unlink($note);
+    }
+    if (!is_dir($path)) return;
+    $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($path, FilesystemIterator::SKIP_DOTS));
+    foreach ($it as $f) {
+        if ($f->getFilename() !== '.gallery.json') continue;
+        $g = jsonRead($f->getPathname());
+        foreach (($g['items'] ?? []) as $item) {
+            if (!empty($item['remote'])) storageDelete((string)$item['remote'], 'portfolio');
+            if (!empty($item['id'])) portfolioDropDerivatives((string)$item['id']);
+        }
+    }
 }
 
 function portfolioDropDerivatives($id) {
-    @unlink(THUMBS_DIR . "/$id.jpg");
-    @unlink(PROXY_DIR . "/{$id}_proxy.jpg");
+    storageDelete("$id.jpg", 'thumbnails');
+    storageDelete("{$id}_proxy.jpg", 'proxies');
 }
 
 // Resolves {gid} for a route, or answers 404.
@@ -7778,7 +7961,9 @@ function portfolioAcceptUpload($gal, $sourcePath, $originalName) {
     $it = $fresh['sidecar']['items'][$name] ?? null;
     if ($it) {
         $patch = portfolioProcessItem($fresh['dir'], $name, $it);
-        portfolioPatchItem($fresh['dir'], $name, $patch);
+        $g = portfolioPatchItem($fresh['dir'], $name, $patch);
+        storageOffloadDerivatives("{$it['id']}.jpg", "{$it['id']}_proxy.jpg");
+        portfolioOffloadItem($fresh['dir'], $name, $g['items'][$name] ?? $it);
         portfolioTree(true);
     }
     return ['file' => $name, 'photoshelter' => null];
@@ -8204,7 +8389,7 @@ if ($method === 'DELETE' && matchRoute('/api/admin/portfolio/galleries/{gid}/ite
     [, $gal] = portfolioRequireGallery($params['gid']);
     [$name, $it] = portfolioRequireItem($gal, $params['file']);
     $dir = $gal['dir'];
-    portfolioTrash("$dir/$name", $gal['folder'] . ' - ' . $name);
+    portfolioTrashItem($dir, $name, $it, $gal['folder'] . ' - ' . $name);
     if (!empty($it['posterFile'])) portfolioTrash("$dir/{$it['posterFile']}", $it['posterFile']);
     foreach (($it['captions'] ?? []) as $vtt) portfolioTrash("$dir/$vtt", $vtt);
     if (!empty($it['id'])) portfolioDropDerivatives($it['id']);
@@ -8236,6 +8421,7 @@ if ($method === 'PUT' && matchRoute('/api/admin/portfolio/galleries/{gid}/items/
     $ok = generatePhotoThumbnail($tmp, THUMBS_DIR . "/$id.jpg") && generatePhotoProxy($tmp, PROXY_DIR . "/{$id}_proxy.jpg");
     @unlink($tmp);
     if (!$ok) respondError('Could not save the poster', 500);
+    storageOffloadDerivatives("$id.jpg", "{$id}_proxy.jpg");
 
     $w = (int)($_GET['w'] ?? 0);
     $h = (int)($_GET['h'] ?? 0);
@@ -9204,6 +9390,12 @@ function streamZipFromEntries(array $entries, string $filename) {
             $data = $e['content'];
             $size = strlen($data);
             $crc = crc32($data);
+        } elseif (isset($e['remote'])) {
+            // In the bucket. Stored names are item ids, so unlike basenames
+            // they cannot collide in the CRC cache.
+            $size = (int)$e['size'];
+            $crc = storageCrc32($e['remote'], $size, $e['area']);
+            if ($crc === null) continue;
         } else {
             $crcHex = @hash_file('crc32b', $e['path']);
             if ($crcHex === false) continue;
@@ -9220,6 +9412,8 @@ function streamZipFromEntries(array $entries, string $filename) {
         if (isset($e['content'])) {
             echo $data;
             $written = $size;
+        } elseif (isset($e['remote'])) {
+            $written = storageStreamTo($e['remote'], $out, $size, $e['area']);
         } else {
             $fp = fopen($e['path'], 'rb');
             if ($fp === false) continue;
@@ -9302,7 +9496,8 @@ if ($method === 'GET' && $uri === '/api/admin/export/galleries') {
         $size = 0;
         foreach ($items as $name => $it) {
             $path = $entry['node']['dir'] . '/' . $name;
-            if (is_file($path)) $size += filesize($path);
+            if (!is_file($path)) continue;
+            $size += portfolioItemIsRemote($it, $path) ? (int)($it['size'] ?? 0) : filesize($path);
         }
         $out[] = [
             'id' => $entry['node']['id'],
@@ -9336,6 +9531,11 @@ if (($method === 'GET' || $method === 'HEAD') && matchRoute('/api/admin/export/g
         if (!isset($items[$name])) continue;
         $path = $dir . '/' . $name;
         if (!is_file($path)) continue;
+        if (portfolioItemIsRemote($items[$name], $path)) {
+            $entries[] = ['remote' => (string)$items[$name]['remote'], 'area' => 'portfolio', 'size' => (int)($items[$name]['size'] ?? 0),
+                          'name' => $name, 'mtime' => (int)@filemtime($path)];
+            continue;
+        }
         $entries[] = ['path' => $path, 'name' => $name, 'mtime' => (int)@filemtime($path)];
     }
     $psImages = [];

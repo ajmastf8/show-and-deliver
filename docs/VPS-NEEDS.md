@@ -2,18 +2,29 @@
 
 ## Status
 - Done: `lib/s3.php` (SigV4 client), `lib/storage.php` + `index.php` wiring
-  under `STORAGE=r2` for **client-gallery originals, thumbnails and proxies**:
-  offload after processing, signed redirects for `/uploads/`, `/thumbnails/` and
-  `/proxies/` (answered before the normal bootstrap, so hundreds per page stay
-  cheap), single-file, web-size and package downloads as signed redirects,
-  zips streamed from the bucket, watermarked previews, delete. Verified end to
-  end against MinIO; not yet against real R2.
-- Not done: portfolio (originals and derivatives), captions/logo, direct-to-R2
-  browser uploads, migration script, nginx template, backups. Watermarked
-  preview copies (`site-data/wm-cache/`) are still cached on local disk and
-  grow with use. Gated-gallery URLs are still derivable from the stored
-  filename (same exposure as today); closing that means signing inside the API
-  payloads and dropping the redirect.
+  under `STORAGE=r2` for client-gallery originals, thumbnails and proxies, and
+  for the **portfolio**. Portfolio originals go to `portfolio/<item id>.<ext>`
+  and the folder keeps a zero-byte placeholder (same name, same mtime), so the
+  folder tree, sidecars, renames, moves, trash and FTP are untouched; only
+  reading bytes goes to the bucket. This replaces the "index-backed rewrite" in
+  Decision 1: same result for disk space, a fraction of the change. The
+  portfolio processor also migrates an existing library (every pass pushes
+  whatever is still on disk). Signed redirects for `/uploads/`, `/thumbnails/`,
+  `/proxies/` and `/media/` are answered before the normal bootstrap.
+  Downloads, zips, exports, watermarked previews, delete, trash purge and the
+  duplicate finder all understand bucket objects. Verified end to end against
+  MinIO; not yet against real R2.
+- Not done: captions/logo (small, stay local), direct-to-R2 browser uploads,
+  migration CLI for client galleries, nginx template, backups. Watermarked
+  preview copies (`site-data/wm-cache/`) stay on local disk and grow with use.
+  Gated-gallery URLs are still derivable from the stored filename (same
+  exposure as today); closing that means signing inside the API payloads and
+  dropping the redirect.
+- Behavior to know: FTP clients see zero-byte files for media already in the
+  bucket. Overwriting one with real bytes replaces the item's file. Deleting
+  an item moves its placeholder to the trash and keeps the object until the
+  trash is emptied; a file removed any other way (for example straight over
+  FTP) leaves its object behind until an orphan sweep, which is not written yet.
 - Rollback caveat: offload deletes the local copy, so `STORAGE=local` only
   works for files still on disk. Rolling back after cutover needs the files
   copied back (`rclone copy`) first.

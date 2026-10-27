@@ -60,6 +60,10 @@ RewriteRule ^thumbnails/(.*)$ site-data/thumbnails/$1 [L]
 RewriteRule ^proxies/(.*)$ site-data/proxies/$1 [L]
 RewriteRule ^captions/(.*)$ site-data/captions/$1 [L]
 RewriteRule ^logo/(.*)$ site-data/logo/$1 [L]
+# A portfolio file whose bytes are in the bucket is an empty placeholder here
+# (-s: exists and is not empty), so PHP redirects instead of serving nothing.
+RewriteCond %{DOCUMENT_ROOT}/site-data/portfolio/$1 !-s
+RewriteRule ^media/(.+)$ index.php [L]
 RewriteRule ^media/(.*)$ site-data/portfolio/$1 [L]
 
 # Route /api/* to index.php

@@ -196,7 +196,7 @@ class S3Client {
         }
     }
 
-    /** @return array[] each ['key'=>string,'size'=>int,'etag'=>string] (follows pagination) */
+    /** @return array[] each ['key'=>string,'size'=>int,'etag'=>string,'modified'=>int] (follows pagination) */
     public function listObjects($prefix = '', $max = 100000) {
         $out = [];
         $token = null;
@@ -205,7 +205,7 @@ class S3Client {
             if ($token !== null) $q['continuation-token'] = $token;
             $xml = $this->xml($this->request('GET', '', $q)['body']);
             foreach ($xml->Contents ?? [] as $c) {
-                $out[] = ['key' => (string)$c->Key, 'size' => (int)$c->Size, 'etag' => trim((string)$c->ETag, '"')];
+                $out[] = ['key' => (string)$c->Key, 'size' => (int)$c->Size, 'etag' => trim((string)$c->ETag, '"'), 'modified' => strtotime((string)$c->LastModified) ?: 0];
                 if (count($out) >= $max) return $out;
             }
             $token = ((string)$xml->IsTruncated === 'true') ? (string)$xml->NextContinuationToken : null;

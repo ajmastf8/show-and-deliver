@@ -1802,6 +1802,174 @@ function migrateIfNeeded() {
 migrateIfNeeded();
 
 // ============================================================
+// STORAGE TOOLS (CLI): move an existing library to the bucket, find strays
+// ============================================================
+//
+//   php index.php storage:migrate [--dry-run]   push what is still on disk
+//   php index.php storage:orphans [--delete]    bucket objects nothing refers to
+//
+// Both need STORAGE=r2 and the R2_* settings. They are safe to repeat: a file
+// already in the bucket is skipped, and a local file is only removed once the
+// object is confirmed at the same size.
+
+function storageCliGuard() {
+    if (!storageRemote()) {
+        fwrite(STDERR, "Set STORAGE=r2 and R2_ACCOUNT_ID (or R2_ENDPOINT), R2_KEY, R2_SECRET and R2_BUCKET in .env first.\n");
+        exit(1);
+    }
+}
+
+function storageHuman($bytes) {
+    foreach (['B', 'KB', 'MB', 'GB', 'TB'] as $i => $u) {
+        if ($bytes < 1024 || $u === 'TB') return $i === 0 ? "$bytes B" : sprintf('%.1f %s', $bytes, $u);
+        $bytes /= 1024;
+    }
+}
+
+function storageMigrate(bool $dry) {
+    storageCliGuard();
+    $moved = ['uploads' => [0, 0], 'thumbnails' => [0, 0], 'proxies' => [0, 0]];   // [files, bytes]
+    $failed = 0;
+    $seen = ['uploads' => [], 'thumbnails' => [], 'proxies' => []];
+
+    $push = function (string $stored, string $area) use ($dry, &$moved, &$failed) {
+        $path = storageLocalPath($stored, $area);
+        if (!is_file($path)) return false;
+        $size = (int)filesize($path);
+        if ($dry) { $moved[$area][0]++; $moved[$area][1] += $size; return true; }
+        if (storageOffload($stored, $area)) { $moved[$area][0]++; $moved[$area][1] += $size; return true; }
+        $failed++;
+        fwrite(STDERR, "  failed: $area/$stored\n");
+        return false;
+    };
+
+    foreach (readGalleries() as $g) {
+        $gid = $g['id'];
+        $videos = readGalleryVideos($gid);
+        if (!$videos) continue;
+        $sizes = [];   // item id => fields to record
+        foreach ($videos as $v) {
+            if (($v['type'] ?? '') === 'header' || empty($v['id'])) continue;
+            $f = [];
+            if (!empty($v['filename'])) {
+                $seen['uploads'][$v['filename']] = true;
+                $local = storageLocalPath($v['filename']);
+                if (is_file($local)) {
+                    if (!isset($v['size'])) $f['size'] = (int)filesize($local);
+                    // Hash now, while the bytes are here: a delivery then never
+                    // has to read the whole object back to learn its CRC.
+                    if (!$dry) fileCrc32($local);
+                    $push($v['filename'], 'uploads');
+                }
+            }
+            if (!empty($v['proxy'])) {
+                $seen['proxies'][$v['proxy']] = true;
+                $local = storageLocalPath($v['proxy'], 'proxies');
+                if (is_file($local)) {
+                    if (!isset($v['proxySize'])) $f['proxySize'] = (int)filesize($local);
+                    if (!$dry) fileCrc32($local);
+                    $push($v['proxy'], 'proxies');
+                }
+            }
+            if (!empty($v['thumbnail'])) {
+                $seen['thumbnails'][$v['thumbnail']] = true;
+                $push($v['thumbnail'], 'thumbnails');
+            }
+            if ($f) $sizes[$v['id']] = $f;
+        }
+        if ($sizes && !$dry) {
+            jsonUpdate(galleryDir($gid) . '/videos.json', function ($list) use ($sizes) {
+                foreach ($list as &$v) { if (isset($sizes[$v['id'] ?? ''])) $v = array_merge($v, $sizes[$v['id']]); }
+                return $list;
+            });
+        }
+        echo ($dry ? '[dry run] ' : '') . "gallery {$g['name']}: done\n";
+    }
+
+    // Local files no gallery record points at (portfolio derivatives are handled
+    // by the portfolio pass below). They are reported, never moved or deleted.
+    $strays = 0;
+    foreach (['uploads', 'thumbnails', 'proxies'] as $area) {
+        foreach (glob(SITE_DATA . "/$area/*") ?: [] as $f) {
+            if (is_file($f) && !isset($seen[$area][basename($f)]) && ($area === 'uploads' || !preg_match('/^[pv]_/', basename($f)) )) $strays++;
+        }
+    }
+
+    // Portfolio: the processor already pushes whatever is still on disk.
+    $portfolio = 0;
+    if (!$dry) {
+        do {
+            $r = portfolioProcess(null, PORTFOLIO_PROCESS_SLICE_SECONDS);
+            if (!empty($r['busy'])) { fwrite(STDERR, "Another process run holds the lock; portfolio skipped.\n"); break; }
+            $portfolio += $r['processed'];
+            echo "portfolio pass: processed {$r['processed']}, remaining {$r['remaining']}\n";
+        } while ($r['remaining'] > 0);
+    } else {
+        $files = 0; $bytes = 0;
+        foreach (portfolioAllNodes() as [, $gal]) {
+            foreach ($gal['sidecar']['items'] as $name => $it) {
+                $path = $gal['dir'] . '/' . $name;
+                if (empty($it['remote']) && is_file($path) && filesize($path) > 0) { $files++; $bytes += filesize($path); }
+            }
+        }
+        echo "[dry run] portfolio: $files file(s), " . storageHuman($bytes) . " would be moved\n";
+    }
+
+    echo "\n" . ($dry ? 'Would move' : 'Moved') . ":\n";
+    foreach ($moved as $area => [$n, $b]) echo sprintf("  %-11s %5d file(s)  %s\n", $area, $n, storageHuman($b));
+    if ($strays) echo "$strays local file(s) are not referenced by any gallery and were left alone.\n";
+    if ($failed) { echo "$failed failure(s): see above; run again after fixing the cause.\n"; exit(1); }
+}
+
+// Bucket keys that nothing refers to: leftovers from a file removed over FTP,
+// from a failed purge, or from a crash mid-upload. Objects younger than an hour
+// are never reported, so an upload in flight is not mistaken for a stray.
+function storageOrphans(bool $delete) {
+    storageCliGuard();
+    $refs = [];   // full key => true
+    foreach (readGalleries() as $g) {
+        foreach (readGalleryVideos($g['id']) as $v) {
+            if (!empty($v['filename'])) $refs[storageKey($v['filename'], 'uploads')] = true;
+            if (!empty($v['thumbnail'])) $refs[storageKey($v['thumbnail'], 'thumbnails')] = true;
+            if (!empty($v['proxy'])) $refs[storageKey($v['proxy'], 'proxies')] = true;
+        }
+    }
+    // Portfolio sidecars, wherever they are: live tree and the trash.
+    $addPortfolio = function ($it) use (&$refs) {
+        if (!empty($it['remote'])) $refs[storageKey($it['remote'], 'portfolio')] = true;
+        if (!empty($it['id'])) {
+            $refs[storageKey($it['id'] . '.jpg', 'thumbnails')] = true;
+            $refs[storageKey($it['id'] . '_proxy.jpg', 'proxies')] = true;
+        }
+    };
+    foreach ([PORTFOLIO_DIR, PORTFOLIO_TRASH_DIR] as $root) {
+        if (!is_dir($root)) continue;
+        $iter = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS));
+        foreach ($iter as $f) {
+            $n = $f->getFilename();
+            if ($n === '.gallery.json') {
+                foreach ((jsonRead($f->getPathname())['items'] ?? []) as $it) $addPortfolio($it);
+            } elseif (substr($n, -7) === '.remote' && $n[0] === '.') {
+                $note = jsonRead($f->getPathname());
+                $addPortfolio(['remote' => $note['remote'] ?? '', 'id' => $note['id'] ?? '']);
+            }
+        }
+    }
+    // STORAGE_ORPHAN_MIN_AGE (seconds) lets a test sweep fresh objects.
+    // (read directly: env() would take "0" for unset)
+    $minAge = getenv('STORAGE_ORPHAN_MIN_AGE');
+    $cutoff = time() - ($minAge === false ? 3600 : max(0, (int)$minAge));
+    $n = 0; $bytes = 0;
+    foreach (storageClient()->listObjects('') as $o) {
+        if (isset($refs[$o['key']]) || $o['modified'] > $cutoff) continue;
+        $n++; $bytes += $o['size'];
+        echo ($delete ? 'deleting ' : '') . $o['key'] . '  ' . storageHuman($o['size']) . "\n";
+        if ($delete) storageClient()->delete($o['key']);
+    }
+    echo "\n$n unreferenced object(s), " . storageHuman($bytes) . ($delete ? ' deleted' : ' (re-run with --delete to remove them)') . "\n";
+}
+
+// ============================================================
 // ROUTER
 // ============================================================
 
@@ -1838,8 +2006,10 @@ if (PHP_SAPI === 'cli') {
         echo "Log in with the email above exactly as shown.\n";
         exit(0);
     }
+    if (($argv[1] ?? '') === 'storage:migrate') { storageMigrate(in_array('--dry-run', $argv, true)); exit(0); }
+    if (($argv[1] ?? '') === 'storage:orphans') { storageOrphans(in_array('--delete', $argv, true)); exit(0); }
     if (($argv[1] ?? '') !== 'portfolio:process') {
-        fwrite(STDERR, "Usage: php index.php portfolio:process | admin:reset-password [new-password]\n");
+        fwrite(STDERR, "Usage: php index.php portfolio:process | storage:migrate [--dry-run] | storage:orphans [--delete] | admin:reset-password [new-password]\n");
         exit(1);
     }
     do {

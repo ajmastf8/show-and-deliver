@@ -15,7 +15,7 @@
   duplicate finder all understand bucket objects. Verified end to end against
   MinIO; not yet against real R2.
 - Not done: captions/logo (small, stay local), direct-to-R2 browser uploads,
-  migration CLI for client galleries, nginx template, backups. Watermarked
+  nginx template, backups, a real-R2 run. Watermarked
   preview copies (`site-data/wm-cache/`) stay on local disk and grow with use.
   Gated-gallery URLs are still derivable from the stored filename (same
   exposure as today); closing that means signing inside the API payloads and
@@ -24,7 +24,13 @@
   bucket. Overwriting one with real bytes replaces the item's file. Deleting
   an item moves its placeholder to the trash and keeps the object until the
   trash is emptied; a file removed any other way (for example straight over
-  FTP) leaves its object behind until an orphan sweep, which is not written yet.
+  FTP) leaves its object behind until `php index.php storage:orphans --delete`.
+- Migrating an existing library: set the `R2_*` and `STORAGE=r2` in `.env`, then
+  `php index.php storage:migrate --dry-run`, then without `--dry-run`. It hashes
+  each file for the delivery CRC cache, backfills sizes on gallery records,
+  pushes originals, thumbnails and proxies, and runs the portfolio pass. A file
+  is removed locally only after the object is confirmed at the same size.
+  Repeatable; a second run does nothing.
 - Rollback caveat: offload deletes the local copy, so `STORAGE=local` only
   works for files still on disk. Rolling back after cutover needs the files
   copied back (`rclone copy`) first.

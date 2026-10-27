@@ -213,6 +213,30 @@ site-data/             # Runtime data (gitignored)
   `<folder>/_failed/`. The client page shows a "Gallery updated — Refresh" banner
   when the `version` marker (`galleryVersion()`) changes; the folder name itself
   is never sent to clients, only `live: true`.
+- **Storage** (`lib/storage.php`, `lib/s3.php`, `.env` `STORAGE=local|r2`).
+  Local is the default and the only mode on cPanel; `r2` keeps media in an
+  S3-compatible bucket (Cloudflare R2) for hosts with small disks. Pure-PHP SigV4,
+  no Composer: the zip updater never installs a `vendor/`. Four key areas in one
+  private bucket: `uploads/` (client originals), `thumbnails/`, `proxies/`, and
+  `portfolio/<item id>.<ext>`. Generators still write to local disk; a finished
+  file is then offloaded (`storageOffload`) and the local copy removed. Code that
+  needs the bytes calls `storageLocalCopy()`; code that only needs "is it there"
+  calls `storageHas()`, which trusts the record rather than asking the bucket.
+  Everything is read through signed URLs: `/uploads/`, `/thumbnails/`,
+  `/proxies/` and `/media/` miss on disk, fall to `index.php`, and are answered
+  with a 302 *before the normal bootstrap* (a page asks for hundreds at once —
+  keep that block cheap). Signed URLs use a windowed expiry so the URL text is
+  stable for a window and browsers can cache it.
+  **Portfolio keeps its folder tree.** A processed file is replaced by a
+  zero-byte placeholder with the same name and mtime; the sidecar item records
+  `remote`, the real `size` and a `sha256`. Renames, moves, trash and FTP act on
+  placeholders, and nothing in the bucket is keyed by path. Never treat a
+  zero-byte portfolio file as empty without checking `portfolioItemIsRemote()`
+  (the duplicate finder and exports once would have). A trashed item's object is
+  deleted only when the trash is emptied (`portfolioPurgeRemote`).
+  CLI: `storage:migrate [--dry-run]` (moves an existing library), `storage:orphans
+  [--delete]`. Test the client with `php tools/s3-selftest.php` (MinIO or R2).
+  Design notes and open items: `docs/VPS-NEEDS.md`.
 - **Items** in galleries can be videos or photos, plus section headers. A
   portfolio item may carry a `description` — the caption box rendered under the
   player by `caption-box.js`. It is a portfolio-only feature: the admin exposes

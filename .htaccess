@@ -27,6 +27,9 @@ RewriteRule ^[^/]+\.log$ - [F]
 # Local development tooling (tools/dev-router.php serves files under php -S).
 RewriteRule ^tools/ - [F]
 
+# Server-side PHP libraries (lib/s3.php) are required by index.php, never requested.
+RewriteRule ^lib/ - [F]
+
 # site-data/ is an allowlist: only the media directories are public. data/
 # (password hash, sessions, secrets, share tokens), imports/ and packages/ are
 # all denied, as is anything added there later.

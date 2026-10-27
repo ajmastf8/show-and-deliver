@@ -106,6 +106,13 @@ foreach ($pages as $re => $target) {
 
 if (devDenied($root, $rel)) return devDeny();
 
+// An original missing from disk (STORAGE=r2) goes to PHP for a signed redirect,
+// as the matching .htaccess rule does.
+if (preg_match('#^uploads/[^/]+$#', $rel) && !is_file("$root/site-data/$rel")) {
+    require "$root/index.php";
+    return true;
+}
+
 foreach (['uploads', 'thumbnails', 'proxies', 'captions', 'logo'] as $d) {
     if (strpos($rel, "$d/") === 0) { $rel = "site-data/$rel"; break; }
 }

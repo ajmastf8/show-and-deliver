@@ -172,6 +172,10 @@ loadEnv();
 // the default. The rest live at the top with the paths.
 define('PACKAGE_PART_MAX_BYTES', max(0, (int)env('PACKAGE_PART_MB', 900)) * 1024 * 1024);
 
+// STORAGE=local|r2: where uploaded originals live. Loaded here, with the other
+// bootstrap, because the upload routes below run inline as this file is read.
+require_once __DIR__ . '/lib/storage.php';
+
 function env($key, $default = '') {
     return $_ENV[$key] ?? getenv($key) ?: $default;
 }
@@ -1840,6 +1844,31 @@ function matchRoute($pattern, $uri, &$params) {
 $params = [];
 
 // ============================================================
+// ORIGINALS IN THE BUCKET
+// ============================================================
+//
+// Pages and players build /uploads/<stored name> URLs. With STORAGE=r2 the file
+// is not on disk, so .htaccess (or nginx) hands the request here instead of
+// serving it, and this answers with a redirect to a signed bucket URL. The
+// redirect is cacheable until the signing window rolls over, so the browser asks
+// PHP at most once per window per file; players follow it with Range requests
+// straight against the bucket, and video bytes never cross this server.
+if (($method === 'GET' || $method === 'HEAD') && preg_match('#^/uploads/([^/]+)$#', $uri, $m)) {
+    $stored = rawurldecode($m[1]);
+    $url = ($stored === basename($stored) && $stored[0] !== '.') ? storageUrl($stored) : null;
+    if ($url === null) {
+        http_response_code(404);
+        header('Content-Type: text/plain');
+        echo "Not found\n";
+        exit;
+    }
+    header('Cache-Control: private, max-age=' . storageWindowRemaining());
+    header('Referrer-Policy: no-referrer');
+    header('Location: ' . $url, true, 302);
+    exit;
+}
+
+// ============================================================
 // AUTH ROUTES
 // ============================================================
 
@@ -2587,6 +2616,9 @@ function registerGalleryItem(string $gid, string $destName, string $title): arra
         'type' => $isPhoto ? 'photo' : 'video',
         'title' => $title !== '' ? $title : 'Untitled',
         'filename' => $destName,
+        // Bytes of the original. With STORAGE=r2 the file is no longer on disk,
+        // and a delivery plan needs sizes without a round trip per file.
+        'size' => (int)@filesize($destPath),
         'visible' => true,
         'createdAt' => date('c'),
         // When it was shot, for the capture-time sort. 0 = the file doesn't say.
@@ -2648,6 +2680,7 @@ if ($method === 'POST' && matchRoute('/api/admin/client/galleries/{gid}/items', 
     move_uploaded_file($file['tmp_name'], $destPath);
 
     $item = registerGalleryItem($params['gid'], $destName, $_POST['title'] ?? 'Untitled');
+    storageOffload($destName);
     respond($item);
 }
 
@@ -2834,6 +2867,7 @@ if ($method === 'POST' && matchRoute('/api/admin/uploads/{uploadId}/finalize', $
     @unlink(UPLOAD_TMP_DIR . '/' . $params['uploadId'] . '.json');
 
     $item = registerGalleryItem($gid, $destName, $title);
+    storageOffload($destName);
     respond($item);
 }
 
@@ -3028,8 +3062,7 @@ if ($method === 'PUT' && matchRoute('/api/admin/client/galleries/{gid}/items/{ii
     if (!$video) respondError('Not found', 404);
 
     // Delete old file
-    $oldPath = UPLOADS_DIR . '/' . $video['filename'];
-    if (file_exists($oldPath)) unlink($oldPath);
+    storageDelete($video['filename']);
     if (!empty($video['thumbnail'])) {
         $oldThumb = THUMBS_DIR . '/' . $video['thumbnail'];
         if (file_exists($oldThumb)) unlink($oldThumb);
@@ -3056,6 +3089,7 @@ if ($method === 'PUT' && matchRoute('/api/admin/client/galleries/{gid}/items/{ii
     $video['filename'] = $destName;
     $video['type'] = $isPhoto ? 'photo' : 'video';
     $video['replacedAt'] = date('c');
+    $video['size'] = (int)@filesize($destPath);
     $video['capturedAt'] = galleryCaptureTime($destPath, $isPhoto ? 'photo' : 'video');
     $video['thumbnail'] = null;
     $video['proxy'] = null;
@@ -3085,6 +3119,7 @@ if ($method === 'PUT' && matchRoute('/api/admin/client/galleries/{gid}/items/{ii
     }
 
     writeGalleryVideos($params['gid'], $videos);
+    storageOffload($destName);
     respond($video);
 }
 
@@ -3099,8 +3134,7 @@ if ($method === 'DELETE' && matchRoute('/api/admin/client/galleries/{gid}/items/
     }
     if ($idx === null) respondError('Not found', 404);
 
-    $filePath = UPLOADS_DIR . '/' . $removed['filename'];
-    if (file_exists($filePath)) unlink($filePath);
+    storageDelete($removed['filename']);
     if (!empty($removed['thumbnail'])) {
         $thumbPath = THUMBS_DIR . '/' . $removed['thumbnail'];
         if (file_exists($thumbPath)) unlink($thumbPath);
@@ -3254,6 +3288,9 @@ function importMediaFile(string $gid, string $srcPath, string $originalName): ?a
             });
         }
     }
+    // The poster frame needed the file on disk, so the push to storage waits
+    // until here.
+    storageOffload($destName);
     return $item;
 }
 
@@ -3614,7 +3651,8 @@ if ($method === 'GET' && matchRoute('/api/client/galleries/{token}/download/{ite
     if (!$video) respondError('Not found', 404);
 
     $filePath = UPLOADS_DIR . '/' . $video['filename'];
-    if (!file_exists($filePath)) respondError('File not found', 404);
+    $inBucket = storageIsRemoteOnly($video['filename']);
+    if (!$inBucket && !file_exists($filePath)) respondError('File not found', 404);
 
     // Web size is the 2048px proxy of a photo; anything else is the original.
     $served = $filePath;
@@ -3634,6 +3672,10 @@ if ($method === 'GET' && matchRoute('/api/client/galleries/{token}/download/{ite
     $base = preg_replace('/[^a-zA-Z0-9 .\-]/', '', (string)($video['title'] ?? ''));
     if (trim($base) === '') $base = pathinfo(galleryItemFileName($video), PATHINFO_FILENAME);
     $downloadName = $base . '.' . $servedExt;
+
+    // An original that lives in the bucket is fetched from there directly: the
+    // bytes never cross this server. (The web-size proxy is still local.)
+    if ($variant === 'original') storageRedirectIfRemote($video['filename'], $downloadName);
 
     // Streams without buffering so a big video isn't loaded into memory, and
     // hands files past the dynamic-response cap to the web server so they
@@ -3733,8 +3775,9 @@ if (($method === 'GET' || $method === 'HEAD') && matchRoute('/api/client/galleri
         $entry = $part['entries'][0];
         $isProxy = ($entry['dir'] ?? '') === 'proxies';
         $path = ($isProxy ? PROXY_DIR : UPLOADS_DIR) . '/' . basename($entry['file']);
-        if (!is_file($path)) respondError('Not found', 404);
+        if (!is_file($path) && ($isProxy || !storageIsRemoteOnly($entry['file']))) respondError('Not found', 404);
         recordItemDownload(galleryStatsPath($gallery['id']), $entry['id'] ?? '', $isProxy ? 'web' : 'original');
+        if (!$isProxy) storageRedirectIfRemote($entry['file'], basename($entry['name']));
         sendStaticFile($path, basename($entry['name']), 'application/octet-stream', $isProxy ? null : staticUploadUrl($entry['file']));
     }
 
@@ -4473,7 +4516,15 @@ function packageGalleryFiles($gallery, $prefix, array &$used, bool $web = false)
             $base = PROXY_DIR;
         }
         $path = $base . '/' . $file;
-        if (!is_file($path)) continue;
+        // Originals may live in the bucket (STORAGE=r2); the item's recorded
+        // size stands in for a stat so planning stays off the network.
+        if ($base === UPLOADS_DIR) {
+            $stat = storageStat($file, isset($v['size']) ? (int)$v['size'] : null);
+            if (!$stat) continue;
+        } else {
+            if (!is_file($path)) continue;
+            $stat = ['size' => (int)filesize($path), 'mtime' => (int)@filemtime($path) ?: time()];
+        }
         // A gallery that hides titles from clients has blank ones; name the
         // entry after the uploaded file instead of "p_1a2b_proxy".
         $title = trim((string)($v['title'] ?? ''));
@@ -4482,8 +4533,8 @@ function packageGalleryFiles($gallery, $prefix, array &$used, bool $web = false)
         $entry = [
             'name'  => $prefix === '' ? $name : ($prefix . '/' . $name),
             'file'  => $file,
-            'size'  => (int)filesize($path),
-            'mtime' => (int)@filemtime($path) ?: time(),
+            'size'  => $stat['size'],
+            'mtime' => $stat['mtime'],
             // Kept so per-item download counts still work when a single
             // oversized file is served as its own part.
             'id'    => $v['id'] ?? '',
@@ -4560,7 +4611,8 @@ function packagePayload($m, $includeInternals = false) {
                 // Same bytes, served by the web server instead of PHP. The
                 // download page prefers this; the /file/ route above stays as
                 // the API-friendly equivalent.
-                'staticUrl' => $base . staticUploadUrl($e['file']),
+                'staticUrl' => (storageIsRemoteOnly($e['file']) ? storageUrl($e['file'], basename($e['name'])) : null)
+                    ?? $base . staticUploadUrl($e['file']),
             ];
             $fileIndex++;
         }
@@ -5068,7 +5120,8 @@ if (($method === 'GET' || $method === 'HEAD') && matchRoute('/api/client/package
     if (!$entry) respondError('File not found', 404);
 
     $path = UPLOADS_DIR . '/' . basename($entry['file']);
-    if (!is_file($path)) respondError('File not found', 404);
+    if (!is_file($path) && !storageIsRemoteOnly($entry['file'])) respondError('File not found', 404);
+    storageRedirectIfRemote($entry['file'], basename($entry['name']));
 
     // Originals are static, so this has no size ceiling even on LiteSpeed.
     sendStaticFile($path, basename($entry['name']), 'application/octet-stream', staticUploadUrl($entry['file']));
@@ -5089,13 +5142,22 @@ function streamZipOfEntries(array $planned, string $filename) {
         // Allowlisted directories only — never an arbitrary path from a manifest.
         $base = ['captions' => CAPTIONS_DIR, 'proxies' => PROXY_DIR][$e['dir'] ?? ''] ?? UPLOADS_DIR;
         $path = $base . '/' . basename($e['file']);
-        if (!is_file($path)) { $planIntact = false; continue; }
-        $size = (int)filesize($path);
-        if ($size !== (int)$e['size']) { $planIntact = false; $e['size'] = $size; }
-        $e['path'] = $path;
+        $remote = $base === UPLOADS_DIR && !is_file($path) && storageIsRemoteOnly($e['file']);
+        if ($remote) {
+            // In the bucket: stored keys never change, so the planned size is
+            // trusted rather than re-stated over the network.
+            $size = (int)$e['size'];
+            $e['remote'] = true;
+            $e['path'] = $path;
+        } else {
+            if (!is_file($path)) { $planIntact = false; continue; }
+            $size = (int)filesize($path);
+            if ($size !== (int)$e['size']) { $planIntact = false; $e['size'] = $size; }
+            $e['path'] = $path;
+        }
         // Cached from upload time. A file predating the cache is hashed here,
         // once, and every later download of it is fast.
-        $e['crc'] = fileCrc32($path);
+        $e['crc'] = $remote ? storageCrc32($e['file'], $size) : fileCrc32($path);
         if ($e['crc'] === null) { $planIntact = false; continue; }
         $entries[] = $e;
     }
@@ -5115,12 +5177,17 @@ function streamZipOfEntries(array $planned, string $filename) {
         $entryOffset = $offset;
         $offset += strlen($header);
 
-        $fp = fopen($e['path'], 'rb');
-        if ($fp === false) continue;
-        // The whole point of the CRC cache: the body goes disk -> socket in C,
-        // with no PHP loop and nothing hashed on the way past.
-        $written = stream_copy_to_stream($fp, $out, $e['size']);
-        fclose($fp);
+        if (!empty($e['remote'])) {
+            // Bucket -> socket, curl writing straight into the output stream.
+            $written = storageStreamTo($e['file'], $out, $e['size']);
+        } else {
+            $fp = fopen($e['path'], 'rb');
+            if ($fp === false) continue;
+            // The whole point of the CRC cache: the body goes disk -> socket in C,
+            // with no PHP loop and nothing hashed on the way past.
+            $written = stream_copy_to_stream($fp, $out, $e['size']);
+            fclose($fp);
+        }
         $offset += $written;
 
         $central[] = ['name' => $e['name'], 'crc' => $e['crc'], 'size' => $written,
@@ -5150,7 +5217,8 @@ if (($method === 'GET' || $method === 'HEAD') && matchRoute('/api/client/package
     if ($part['kind'] === 'file') {
         $entry = $part['entries'][0];
         $path = UPLOADS_DIR . '/' . basename($entry['file']);
-        if (!is_file($path)) respondError('Part not found', 404);
+        if (!is_file($path) && !storageIsRemoteOnly($entry['file'])) respondError('Part not found', 404);
+        storageRedirectIfRemote($entry['file'], basename($entry['name']));
         sendStaticFile($path, basename($entry['name']), 'application/octet-stream', staticUploadUrl($entry['file']));
     }
 

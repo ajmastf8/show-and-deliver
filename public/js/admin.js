@@ -2298,6 +2298,8 @@ document.addEventListener('DOMContentLoaded', () => {
     openThumbPicker(src);
   }
   function openThumbPicker(src) {
+    // Frames are drawn to a canvas; a bucket-hosted original needs CORS (STORAGE=r2).
+    thumbVideo.crossOrigin = 'anonymous';
     thumbVideo.src = src;
     thumbPicker.classList.add('open');
     thumbScrubber.value = 0; thumbTime.textContent = '0:00';
@@ -2353,6 +2355,8 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   async function autoGenerateVideoThumbnail(video, gid) {
     const v = document.createElement('video'); v.muted = true; v.preload = 'auto'; v.playsInline = true;
+    // Needed when originals live in the bucket (STORAGE=r2): the frame is drawn to a canvas.
+    v.crossOrigin = 'anonymous';
     v.src = '/uploads/' + encodeURIComponent(video.filename);
     const waitFor = (ev, ms) => new Promise((res, rej) => {
       let done = false; const ok = () => { if (done) return; done = true; res(); }; const er = () => { if (done) return; done = true; rej(new Error(ev)); };

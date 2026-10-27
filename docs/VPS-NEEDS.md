@@ -1,5 +1,23 @@
 # VPS + R2 hosting: what the code needs
 
+## Status
+- Done: `lib/s3.php` (SigV4 client), `lib/storage.php` + `index.php` wiring
+  for **originals** under `STORAGE=r2`: offload after processing, signed
+  `/uploads/<name>` redirect, single-file and package downloads as signed
+  redirects, "Download all" zips streamed from the bucket, delete. Verified
+  end to end against MinIO; not yet against real R2.
+- Not done: thumbnails/proxies/captions/logo/portfolio in the bucket,
+  direct-to-R2 browser uploads, importer-specific handling, migration script,
+  nginx template, backups. Gated-gallery URLs are still derivable from the
+  stored filename via `/uploads/<name>` (same exposure as today); closing that
+  means signing inside the API payloads and dropping the redirect route.
+- Rollback caveat: offload deletes the local copy, so `STORAGE=local` only
+  works for files still on disk. Rolling back after cutover needs the files
+  copied back (`rclone copy`) first.
+- Pre-existing, unrelated: `PUT .../items/{iid}/replace` reads `$_FILES`, which
+  PHP does not populate for multipart PUT, so replace answers "No file" under
+  `php -S`. Its storage hooks are in place but untested.
+
 Gap analysis of the Droplet + R2 hosting plan against the 2.5.1 codebase.
 Nothing here is implemented yet.
 

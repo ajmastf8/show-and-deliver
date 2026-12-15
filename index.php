@@ -7923,7 +7923,9 @@ function portfolioProcess($galleryId, $sliceSeconds) {
     if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) {
         return ['busy' => true, 'processed' => 0, 'remaining' => 0, 'failed' => 0, 'needsPoster' => []];
     }
-    @set_time_limit(max(60, $sliceSeconds * 4));
+    // The web request has a ceiling; the CLI (storage:migrate, portfolio:process) must not,
+    // or one multi-GB video uploading to the bucket outlives it.
+    if (PHP_SAPI !== 'cli') @set_time_limit(max(60, $sliceSeconds * 4));
     $start = microtime(true);
     $galleries = [];
     $collect = function ($nodes) use (&$collect, &$galleries, $galleryId) {

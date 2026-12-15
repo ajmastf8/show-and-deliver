@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.8.2 — 2026-12-15
+- **The full screen button opens the one-up viewer.** In every layout, including the grid, it now opens the picture nearest the top of the screen in the slide-through viewer and fills the screen, instead of stretching the grid.
+- **Faster, steadier pages.** Thumbnails and web-size photos served from R2 can now be cached by the browser, the logo and watermark reserve their space so the page no longer shifts as they load, gallery tile buttons have accessible names, and public pages carry a search description.
+
 ## 2.8.1 — 2026-12-15
 - **"Download all" is fast when your files live in R2.** The files now go straight from the bucket to the visitor instead of being zipped on the server and relayed through the proxy in front of it, which could crawl at a fraction of the connection's speed. In Chrome and Edge the visitor picks a folder and the files are saved into it; other browsers get a "Save all files" button that saves each file directly, with the one-zip download still available. Installs on local storage are unchanged.
 

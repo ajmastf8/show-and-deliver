@@ -1013,11 +1013,21 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   function renderProgress() {
     const { done, total, bytes } = progressState;
-    const pct = total > 0 ? Math.min(100, (done / total) * 100) : 0;
+    const pct = directByteTotal > 0 ? Math.min(100, (bytes / directByteTotal) * 100)
+      : total > 0 ? Math.min(100, (done / total) * 100) : 0;
     downloadProgressBar.style.width = pct.toFixed(1) + '%';
     downloadModalDetail.textContent =
       `${done} of ${total} files\u2002\u00b7\u2002${formatBytes(bytes)} downloaded`;
+    // Direct downloads: say what each file is doing, so a pause while the
+    // browser flushes a big file to disk doesn't look like a stall.
+    if (activeFiles.size) {
+      const lines = [...activeFiles.entries()].map(([n, st]) => `${st} ${n}`);
+      downloadModalDetail.textContent += '\n' + lines.join('\n');
+      downloadModalDetail.style.whiteSpace = 'pre-line';
+    }
   }
+  const activeFiles = new Map();
+  let directByteTotal = 0;
 
   function hideDownloadModal() {
     downloadModal.style.display = 'none';
@@ -1266,6 +1276,7 @@ document.addEventListener('DOMContentLoaded', () => {
     downloadCancelBtn.textContent = 'Cancel';
     downloadCancelBtn.disabled = false;
     setProgressTotals(files.length);
+    directByteTotal = total;
 
     const failed = [];
     let next = 0;
@@ -1275,6 +1286,9 @@ document.addEventListener('DOMContentLoaded', () => {
       // no-store: the page may already have loaded this very link as a plain
       // <img>/<video> request, and the browser would replay that cached answer
       // (which carries no CORS headers) and fail this fetch.
+      const label = (f.name || '').split('/').pop();
+      activeFiles.set(label, 'Waiting for');
+      renderProgress();
       const resp = await fetch(f.url, { signal: ctrl.signal, cache: 'no-store' });
       if (!resp.ok || !resp.body) throw new Error('HTTP ' + resp.status);
       const parts = safePathParts(f.name);
@@ -1288,11 +1302,18 @@ document.addEventListener('DOMContentLoaded', () => {
         for (;;) {
           const { done, value } = await reader.read();
           if (done) break;
+          if (activeFiles.get(label) !== 'Saving') activeFiles.set(label, 'Saving');
           await out.write(value);
           onChunkBytes(value.length);
         }
+        // The browser commits the file to disk here; with a large file this can
+        // take a few seconds after the last byte arrives.
+        activeFiles.set(label, 'Finishing, writing to disk:');
+        renderProgress();
         await out.close();
+        activeFiles.delete(label);
       } catch (e) {
+        activeFiles.delete(label);
         try { await out.abort(); } catch (_) {}
         throw e;
       }
@@ -1308,6 +1329,7 @@ document.addEventListener('DOMContentLoaded', () => {
           progressState.done = finished;
           renderProgress();
         } catch (e) {
+          activeFiles.delete((files[i].name || '').split('/').pop());
           if (e && e.name === 'AbortError') return;
           failed.push(files[i].name + ' (' + (e.message || e) + ')');
         }
@@ -1317,6 +1339,9 @@ document.addEventListener('DOMContentLoaded', () => {
     // A few at a time: enough to fill the connection, few enough to stay polite.
     await Promise.all([worker(), worker(), worker()]);
 
+    activeFiles.clear();
+    directByteTotal = 0;
+    downloadModalDetail.style.whiteSpace = '';
     if (ctrl.signal.aborted) return;           // Cancel already closed the modal
     downloadAbort = null;
     downloadProgressBar.style.width = '100%';

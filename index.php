@@ -4434,6 +4434,8 @@ function galleryPayload($gallery, ?array $viewSort = null) {
             'name' => $gallery['name'],
             'type' => $gallery['type'] ?? 'proofing',
             'downloadsEnabled' => $gallery['downloadsEnabled'],
+            // True under STORAGE=r2: "Download all" can fetch each file straight from the bucket.
+            'directDownloads' => storageRemote(),
             'downloadMode' => $opts['downloadMode'],
             'showTitles' => $opts['showTitles'],
             // Only true when there is a watermark to apply.
@@ -4931,7 +4933,34 @@ if ($method === 'GET' && matchRoute('/api/client/galleries/{token}/zip', $uri, $
             'url'       => '/api/client/galleries/' . rawurlencode($params['token']) . '/zip/' . $p['index'] . ($web ? '?size=web' : ''),
         ];
     }
-    respond(['name' => $gallery['name'], 'parts' => $out]);
+    $plan = ['name' => $gallery['name'], 'parts' => $out];
+    if (storageRemote()) {
+        // Files that live in the bucket can go to the visitor without passing
+        // through this server (or the proxy in front of it, which throttles long
+        // streamed responses to a crawl). Hand the page one signed link per file;
+        // it either writes them into a folder the visitor picks or lets the
+        // browser save each one. `url` is for fetch(); `saveUrl` makes the bucket
+        // answer with Content-Disposition: attachment and the item's file name.
+        $direct = [];
+        foreach (proofingZipEntries($gallery, $web) as $e) {
+            $dir = $e['dir'] ?? '';
+            $name = basename(str_replace('\\', '/', (string)$e['name']));
+            if ($dir === 'captions') {
+                $url = $save = '/captions/' . rawurlencode(basename($e['file']));
+            } else {
+                $area = $dir === 'proxies' ? 'proxies' : 'uploads';
+                $url = storageUrl($e['file'], null, $area);
+                $save = storageUrl($e['file'], $name, $area);
+                if ($url === null || !storageIsRemoteOnly($e['file'], $area)) {
+                    // Still on this server's disk (not offloaded yet): served by the web server.
+                    $url = $save = '/' . $area . '/' . rawurlencode(basename($e['file']));
+                }
+            }
+            $direct[] = ['name' => $e['name'], 'size' => (int)$e['size'], 'url' => $url, 'saveUrl' => $save];
+        }
+        if ($direct) $plan['direct'] = $direct;
+    }
+    respond($plan);
 }
 
 if (($method === 'GET' || $method === 'HEAD') && matchRoute('/api/client/galleries/{token}/zip/{index}', $uri, $params)) {

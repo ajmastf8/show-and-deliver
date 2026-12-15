@@ -1144,6 +1144,20 @@ document.addEventListener('DOMContentLoaded', () => {
     fetch(`/api/client/galleries/${token}/events/download-all${qs}`, { method: 'POST', keepalive: true })
       .catch(() => {});
 
+    // When the files live in the bucket, skip the zip: in Chrome and Edge ask
+    // where to put them and write each file straight from storage into that
+    // folder. This has to run first, inside the click that started the download,
+    // because browsers only allow the folder picker from a user gesture.
+    let dirHandle = null;
+    if (galleryData.gallery.directDownloads && typeof window.showDirectoryPicker === 'function') {
+      try {
+        dirHandle = await window.showDirectoryPicker({ id: 'sd-gallery-download', mode: 'readwrite' });
+      } catch (e) {
+        if (e && e.name === 'AbortError') { hideDownloadModal(); return; }   // they cancelled the picker
+        dirHandle = null;                                                    // blocked: save normally instead
+      }
+    }
+
     openDownloadModal('Preparing your download', 'Getting your files ready…');
     downloadProgressBar.classList.add('indeterminate');
     downloadCancelBtn.style.display = 'none';
@@ -1156,6 +1170,11 @@ document.addEventListener('DOMContentLoaded', () => {
     } catch (e) {
       hideDownloadModal();
       alert('Could not prepare the download: ' + (e.message || e));
+      return;
+    }
+
+    if (plan.direct && plan.direct.length) {
+      await runDirectDownload(plan, dirHandle);
       return;
     }
 
@@ -1198,6 +1217,112 @@ document.addEventListener('DOMContentLoaded', () => {
     downloadCancelBtn.style.display = '';
     downloadCancelBtn.textContent = 'Done';
     downloadCancelBtn.disabled = false;
+  }
+
+  // File names come from item titles; make each path segment safe to create on
+  // any file system and keep it inside the chosen folder.
+  function safePathParts(name) {
+    return String(name).split('/').map(part =>
+      part.replace(/[\u0000-\u001f<>:"|?*\\]/g, '_').replace(/[. ]+$/, '').slice(0, 200)
+    ).filter(part => part && part !== '.' && part !== '..');
+  }
+
+  // Direct download: no zip, nothing passes through this server. With a folder
+  // (Chrome, Edge) each file streams from storage into it; without one the
+  // browser saves each file itself, and a server-built zip stays available.
+  async function runDirectDownload(plan, dirHandle) {
+    const files = plan.direct;
+    const total = files.reduce((n, f) => n + (f.size || 0), 0);
+    const zipPart = (plan.parts && plan.parts[0]) || null;
+
+    if (!dirHandle) {
+      downloadProgressBar.parentElement.style.display = 'none';
+      downloadModalTitle.textContent = `${files.length} file${files.length === 1 ? '' : 's'} · ${formatBytes(total)}`;
+      downloadModalMsg.textContent =
+        'Each file comes straight from storage and is saved by your browser. If it asks, allow this site to download multiple files.';
+      downloadModalDetail.innerHTML =
+        '<button class="dl-part-btn" data-dl-all>Save all files</button>' +
+        (zipPart ? '<button class="dl-part-btn" data-dl-zip>One zip instead (slower)</button>' : '');
+      const allBtn = downloadModalDetail.querySelector('[data-dl-all]');
+      allBtn.addEventListener('click', () => {
+        allBtn.disabled = true;
+        allBtn.textContent = 'Saving…';
+        files.forEach((f, i) => setTimeout(() => startPartDownload(f.saveUrl), i * 700));
+      });
+      const zipBtn = downloadModalDetail.querySelector('[data-dl-zip]');
+      if (zipBtn) zipBtn.addEventListener('click', () => startPartDownload(zipPart.url));
+      downloadCancelBtn.style.display = '';
+      downloadCancelBtn.textContent = 'Done';
+      downloadCancelBtn.disabled = false;
+      return;
+    }
+
+    const ctrl = new AbortController();
+    downloadAbort = ctrl;
+    downloadModalTitle.textContent = 'Saving to your folder';
+    downloadModalMsg.textContent = 'Keep this tab open until it finishes. Files go straight from storage into the folder you chose.';
+    downloadProgressBar.classList.remove('indeterminate');
+    downloadCancelBtn.style.display = '';
+    downloadCancelBtn.textContent = 'Cancel';
+    downloadCancelBtn.disabled = false;
+    setProgressTotals(files.length);
+
+    const failed = [];
+    let next = 0;
+    let finished = 0;
+
+    async function saveOne(f) {
+      const resp = await fetch(f.url, { signal: ctrl.signal });
+      if (!resp.ok || !resp.body) throw new Error('HTTP ' + resp.status);
+      const parts = safePathParts(f.name);
+      if (!parts.length) throw new Error('no usable file name');
+      let dir = dirHandle;
+      for (const seg of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(seg, { create: true });
+      const fh = await dir.getFileHandle(parts[parts.length - 1], { create: true });
+      const out = await fh.createWritable();
+      try {
+        const reader = resp.body.getReader();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          await out.write(value);
+          onChunkBytes(value.length);
+        }
+        await out.close();
+      } catch (e) {
+        try { await out.abort(); } catch (_) {}
+        throw e;
+      }
+    }
+
+    async function worker() {
+      while (!ctrl.signal.aborted) {
+        const i = next++;
+        if (i >= files.length) return;
+        try {
+          await saveOne(files[i]);
+          finished++;
+          progressState.done = finished;
+          renderProgress();
+        } catch (e) {
+          if (e && e.name === 'AbortError') return;
+          failed.push(files[i].name + ' (' + (e.message || e) + ')');
+        }
+      }
+    }
+
+    // A few at a time: enough to fill the connection, few enough to stay polite.
+    await Promise.all([worker(), worker(), worker()]);
+
+    if (ctrl.signal.aborted) return;           // Cancel already closed the modal
+    downloadAbort = null;
+    downloadProgressBar.style.width = '100%';
+    downloadModalTitle.textContent = failed.length ? 'Finished with some problems' : 'Download complete';
+    downloadModalMsg.textContent = failed.length
+      ? `${finished} of ${files.length} files saved. These could not be saved: ${failed.slice(0, 5).join('; ')}${failed.length > 5 ? '…' : ''}`
+      : `${finished} file${finished === 1 ? '' : 's'} saved to your folder.`;
+    downloadCancelBtn.textContent = 'Done';
+    setDownloadActive(false);
   }
 
   // Navigating an iframe rather than the tab keeps the page (and its download

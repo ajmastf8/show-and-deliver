@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.8.1 — 2026-12-15
+- **"Download all" is fast when your files live in R2.** The files now go straight from the bucket to the visitor instead of being zipped on the server and relayed through the proxy in front of it, which could crawl at a fraction of the connection's speed. In Chrome and Edge the visitor picks a folder and the files are saved into it; other browsers get a "Save all files" button that saves each file directly, with the one-zip download still available. Installs on local storage are unchanged.
+
 ## 2.8.0 — 2026-12-15
 - **Your library can live in Cloudflare R2 instead of on the server's disk.** Set `STORAGE=r2` and the `R2_*` values in `.env` (see `.env.example`) and client-gallery originals, thumbnails, proxies and portfolio photos and videos are served from the bucket through short-lived signed links, so the server only needs room for its data folder. Downloads, zips, exports, watermarked previews, delete and the duplicate finder all work with bucket files. Installs that don't set it behave exactly as before (`STORAGE=local` is the default).
 - **Moving an existing library is one command.** `php index.php storage:migrate --dry-run` lists what would move, and running it without `--dry-run` pushes originals, thumbnails, proxies and portfolio files, removing each local copy only after the bucket confirms the same size. It can be re-run safely. `php index.php storage:orphans` finds bucket files nothing refers to.

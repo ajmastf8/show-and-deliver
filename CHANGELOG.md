@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.8.3 — 2026-12-15
+- **Pages no longer jump as they load.** The header and the home page's pictures are now delivered with the page itself, the logo's row is reserved before the header script runs, and phones start fetching the first picture straight away. Layout shift drops to zero and the largest image appears sooner.
+
 ## 2.8.2 — 2026-12-15
 - **The full screen button opens the one-up viewer.** In every layout, including the grid, it now opens the picture nearest the top of the screen in the slide-through viewer and fills the screen, instead of stretching the grid.
 - **Faster, steadier pages.** Thumbnails and web-size photos served from R2 can now be cached by the browser, the logo and watermark reserve their space so the page no longer shifts as they load, gallery tile buttons have accessible names, and public pages carry a search description.

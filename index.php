@@ -555,6 +555,15 @@ function stampAssetVersions(string $html): string {
     );
 }
 
+// What the page header is built from; /api/header serves it and the public pages
+// embed it, so the header can be drawn on first paint instead of after a fetch.
+function publicHeaderPayload() {
+    $config = expandPortfolioNav(readHeaderConfig());
+    $config = versionLogoUrls($config);
+    $config['theme'] = readThemeConfig();
+    return $config;
+}
+
 function servePublicPage(string $key): void {
     $rel = PUBLIC_PAGES[$key] ?? null;
     if ($rel === null) { http_response_code(404); echo 'Not found'; exit; }
@@ -576,6 +585,15 @@ function servePublicPage(string $key): void {
         if ($desc !== '' && $desc !== 'Show & Deliver') {
             $meta = '<meta name="description" content="' . htmlspecialchars($desc, ENT_QUOTES, 'UTF-8') . '">';
             $html = preg_replace('#</title>#i', '</title>' . "\n  " . $meta, $html, 1);
+        }
+    }
+    // Embed the header's data so header.js can draw it before first paint. Without
+    // this the page body is laid out first and then jumps down when the header
+    // arrives from a separate request.
+    if (preg_match('#<script[^>]+src="/js/header\.js#i', $html, $hm, PREG_OFFSET_CAPTURE)) {
+        $json = json_encode(publicHeaderPayload(), JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
+        if ($json !== false) {
+            $html = substr_replace($html, '<script>window.__headerConfig=' . $json . ';</script>' . "\n  ", $hm[0][1], 0);
         }
     }
     echo stampAssetVersions($html);
@@ -10468,12 +10486,7 @@ function readThemeConfig() {
 
 // GET header config (public — used by all pages)
 if ($method === 'GET' && $uri === '/api/header') {
-    respondCached('header', function () {
-        $config = expandPortfolioNav(readHeaderConfig());
-        $config = versionLogoUrls($config);
-        $config['theme'] = readThemeConfig();
-        return $config;
-    });
+    respondCached('header', 'publicHeaderPayload');
 }
 
 // The admin's own copy of the header config — raw, not run through

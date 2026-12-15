@@ -28,6 +28,14 @@
   const HEADER_CACHE_KEY = 'sd-header-v1';
 
   async function loadHeader() {
+    // Public pages embed the current header data, so draw it now (before first
+    // paint) and skip the request that used to push the page down on arrival.
+    if (window.__headerConfig) {
+      const config = window.__headerConfig;
+      try { localStorage.setItem(HEADER_CACHE_KEY, JSON.stringify(config)); } catch (_) {}
+      paintHeader(config);
+      return;
+    }
     let saved = null;
     try { saved = localStorage.getItem(HEADER_CACHE_KEY); } catch (_) {}
     if (saved) {

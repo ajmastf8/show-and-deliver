@@ -568,6 +568,16 @@ function servePublicPage(string $key): void {
     header('Cache-Control: no-cache, no-store, must-revalidate');
     header('Pragma: no-cache');
     header('Expires: 0');
+    if (in_array($key, ['index', 'portfolio', 'page'], true) && stripos($html, 'name="description"') === false) {
+        // A starting description for crawlers that don't run the page's script;
+        // portfolio.js replaces it once a gallery or page supplies its own.
+        $header = readHeaderConfig();
+        $desc = trim(siteName() . (trim((string)($header['tagline'] ?? '')) !== '' ? ' - ' . trim((string)$header['tagline']) : ''));
+        if ($desc !== '' && $desc !== 'Show & Deliver') {
+            $meta = '<meta name="description" content="' . htmlspecialchars($desc, ENT_QUOTES, 'UTF-8') . '">';
+            $html = preg_replace('#</title>#i', '</title>' . "\n  " . $meta, $html, 1);
+        }
+    }
     echo stampAssetVersions($html);
     exit;
 }

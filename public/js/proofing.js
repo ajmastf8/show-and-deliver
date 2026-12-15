@@ -1021,7 +1021,9 @@ document.addEventListener('DOMContentLoaded', () => {
     // Direct downloads: say what each file is doing, so a pause while the
     // browser flushes a big file to disk doesn't look like a stall.
     if (activeFiles.size) {
-      const lines = [...activeFiles.entries()].map(([n, st]) => `${st} ${n}`);
+      const all = [...activeFiles.entries()];
+      const lines = all.slice(0, 4).map(([n, st]) => `${st} ${n}`);
+      if (all.length > 4) lines.push(`…and ${all.length - 4} more`);
       downloadModalDetail.textContent += '\n' + lines.join('\n');
       downloadModalDetail.style.whiteSpace = 'pre-line';
     }
@@ -1281,6 +1283,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const failed = [];
     let next = 0;
     let finished = 0;
+    const pendingCloses = new Set();
 
     async function saveOne(f) {
       // no-store: the page may already have loaded this very link as a plain
@@ -1310,8 +1313,22 @@ document.addEventListener('DOMContentLoaded', () => {
         // take a few seconds after the last byte arrives.
         activeFiles.set(label, 'Finishing, writing to disk:');
         renderProgress();
-        await out.close();
-        activeFiles.delete(label);
+        // Don't make the next download wait for this commit: the browser can be
+        // slow here (it may scan each file), and the network would sit idle.
+        // Hand the close off and let the worker move on; a few can be in flight.
+        const closing = out.close().then(() => {
+          activeFiles.delete(label);
+          finished++;
+          progressState.done = finished;
+          renderProgress();
+        }).catch((e) => {
+          activeFiles.delete(label);
+          failed.push(f.name + ' (' + (e.message || e) + ')');
+          renderProgress();
+        }).finally(() => pendingCloses.delete(closing));
+        pendingCloses.add(closing);
+        if (pendingCloses.size >= 8) await Promise.race(pendingCloses);
+        return;
       } catch (e) {
         activeFiles.delete(label);
         try { await out.abort(); } catch (_) {}
@@ -1325,9 +1342,6 @@ document.addEventListener('DOMContentLoaded', () => {
         if (i >= files.length) return;
         try {
           await saveOne(files[i]);
-          finished++;
-          progressState.done = finished;
-          renderProgress();
         } catch (e) {
           activeFiles.delete((files[i].name || '').split('/').pop());
           if (e && e.name === 'AbortError') return;
@@ -1337,7 +1351,8 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // A few at a time: enough to fill the connection, few enough to stay polite.
-    await Promise.all([worker(), worker(), worker()]);
+    await Promise.all([worker(), worker(), worker(), worker()]);
+    await Promise.all([...pendingCloses]);
 
     activeFiles.clear();
     directByteTotal = 0;

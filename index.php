@@ -591,9 +591,33 @@ function servePublicPage(string $key): void {
     // this the page body is laid out first and then jumps down when the header
     // arrives from a separate request.
     if (preg_match('#<script[^>]+src="/js/header\.js#i', $html, $hm, PREG_OFFSET_CAPTURE)) {
-        $json = json_encode(publicHeaderPayload(), JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
+        $headerData = publicHeaderPayload();
+        $json = json_encode($headerData, JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
         if ($json !== false) {
-            $html = substr_replace($html, '<script>window.__headerConfig=' . $json . ';</script>' . "\n  ", $hm[0][1], 0);
+            // Reserve the logo's row now: header.js is the last script on the page and
+            // the browser may paint the page before it has downloaded.
+            $logoH = max(0, min(400, (int)($headerData['logo']['height'] ?? 74))) ?: 74;
+            $html = preg_replace('#</head>#i', '  <style>.site-header .header-inner{min-height:' . $logoH . 'px}</style>' . "\n</head>", $html, 1);
+            $hm_off = $hm[0][1] + strlen('  <style>.site-header .header-inner{min-height:' . $logoH . 'px}</style>' . "\n");
+            $html = substr_replace($html, '<script>window.__headerConfig=' . $json . ';</script>' . "\n  ", $hm_off, 0);
+        }
+    }
+    // The home page also gets its gallery embedded, and the first picture
+    // preloaded on phone-sized screens (where the grid shows thumbnails first),
+    // so the largest image no longer waits on a script and then a request.
+    if ($key === 'index' && preg_match('#<script[^>]+src="/js/portfolio\.js#i', $html, $pm, PREG_OFFSET_CAPTURE)) {
+        $found = portfolioHome();
+        $home = ['gallery' => $found ? portfolioGalleryPayload(...$found) : null];
+        $json = json_encode($home, JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
+        if ($json !== false && $home['gallery']) {
+            $html = substr_replace($html, '<script>window.__homeData=' . $json . ';</script>' . "\n  ", $pm[0][1], 0);
+            foreach ($home['gallery']['items'] ?? [] as $it) {
+                if (($it['type'] ?? '') === 'header' || empty($it['thumb'])) continue;
+                $preload = '<link rel="preload" as="image" href="' . htmlspecialchars($it['thumb'], ENT_QUOTES, 'UTF-8')
+                    . '" media="(max-width: 720px)" fetchpriority="high">';
+                $html = preg_replace('#</head>#i', '  ' . $preload . "\n</head>", $html, 1);
+                break;
+            }
         }
     }
     echo stampAssetVersions($html);

@@ -677,9 +677,16 @@ document.addEventListener('DOMContentLoaded', async () => {
       try { show(JSON.parse(saved).gallery); } catch (_) { saved = null; root.replaceChildren(); }
     }
     try {
-      const res = await fetch('/api/portfolio/home');
-      if (!res.ok) throw new Error(res.status);
-      const text = await res.text();
+      // The server embeds the home data in the page, so there is no request to
+      // wait for before the first picture can be asked for.
+      let text;
+      if (window.__homeData) {
+        text = JSON.stringify(window.__homeData);
+      } else {
+        const res = await fetch('/api/portfolio/home');
+        if (!res.ok) throw new Error(res.status);
+        text = await res.text();
+      }
       if (text === saved) return;
       const { gallery } = JSON.parse(text);
       if (gallery) {

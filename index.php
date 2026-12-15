@@ -1638,6 +1638,7 @@ function getEmailConfig() {
         'adminEmail' => $smtp['adminEmail'] ?? env('ADMIN_EMAIL'),
         'baseUrl' => $smtp['baseUrl'] ?? env('BASE_URL', 'http://localhost'),
         'resendApiKey' => $smtp['resendApiKey'] ?? env('RESEND_API_KEY'),
+        'replyTo' => $smtp['replyTo'] ?? env('REPLY_TO', ''),
     ];
 }
 
@@ -1732,6 +1733,9 @@ function emailShell(array $o) {
 
 function sendEmail($to, $subject, $textBody, $htmlBody, $replyTo = null) {
     $config = getEmailConfig();
+    // The site's Reply-To, unless this message has a better one (a contact form
+    // notification replies to the visitor).
+    $replyTo = $replyTo ?: (($config['replyTo'] ?? '') ?: null);
 
     if ($config['resendApiKey']) {
         // Use Resend API
@@ -6596,6 +6600,7 @@ if ($method === 'GET' && $uri === '/api/settings/email') {
         'user' => $config['user'],
         'pass' => $config['pass'] ? '••••••••' : '',
         'from' => $config['from'],
+        'replyTo' => $config['replyTo'],
         'adminEmail' => $config['adminEmail'],
         'baseUrl' => $config['baseUrl'],
         'hasPassword' => !!$config['pass'],
@@ -6618,6 +6623,11 @@ if ($method === 'PUT' && $uri === '/api/settings/email') {
     if (isset($input['user'])) $smtp['user'] = trim($input['user']);
     if (isset($input['pass']) && $input['pass'] !== '••••••••') $smtp['pass'] = $input['pass'];
     if (isset($input['from'])) $smtp['from'] = trim($input['from']);
+    if (isset($input['replyTo'])) {
+        $reply = trim((string)$input['replyTo']);
+        if ($reply !== '' && !filter_var($reply, FILTER_VALIDATE_EMAIL)) respondError('Reply-to must be an email address', 400);
+        $smtp['replyTo'] = $reply;
+    }
     if (isset($input['adminEmail'])) $smtp['adminEmail'] = trim($input['adminEmail']);
     if (isset($input['baseUrl'])) $smtp['baseUrl'] = trim($input['baseUrl']);
 

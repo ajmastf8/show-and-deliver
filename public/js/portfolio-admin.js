@@ -2399,6 +2399,7 @@
           <h3>Sender &amp; delivery</h3>
           <div class="pfa-group-body tight">
             <label class="pfa-field wide"><span>From address</span><input class="setting-input" id="pfa-smtp-from" value="${esc(c.from || '')}" placeholder='&quot;Your Studio&quot; &lt;hello@example.com&gt;'><span class="pfa-hint">With Resend, the domain must be verified in your Resend account.</span></label>
+            <label class="pfa-field wide"><span>Reply-to address</span><input type="email" class="setting-input" id="pfa-smtp-reply-to" value="${esc(c.replyTo || '')}" placeholder="you@example.com"><span class="pfa-hint">Where replies go. Leave empty to have replies go to the From address.</span></label>
             <label class="pfa-field wide"><span>Notification email (to)</span><input type="email" class="setting-input" id="pfa-smtp-admin-email" value="${esc(c.adminEmail || '')}" placeholder="you@example.com"><span class="pfa-hint">Where comment notifications are sent.</span></label>
             <label class="pfa-field wide"><span>Site base URL</span><input class="setting-input" id="pfa-smtp-base-url" value="${esc(c.baseUrl || '')}" placeholder="https://gallery.example.com"><span class="pfa-hint">Used for links in notification emails.</span></label>
           </div>
@@ -2451,6 +2452,7 @@
       user: $('pfa-smtp-user').value,
       pass: $('pfa-smtp-pass').value,
       from: $('pfa-smtp-from').value,
+      replyTo: $('pfa-smtp-reply-to').value,
       adminEmail: $('pfa-smtp-admin-email').value,
       baseUrl: $('pfa-smtp-base-url').value,
     });

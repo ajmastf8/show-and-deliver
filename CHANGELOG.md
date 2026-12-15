@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.8.5 — 2026-12-15
+
+- **Reply-to address for email.** Set it under email settings and replies to gallery, download and notification
+  messages go there, which helps when the From address is a no-reply. Contact form messages still reply to the visitor.
+
 ## 2.8.4 — 2026-12-15
 
 - **Several installs can share one R2 bucket.** Set `R2_PREFIX` to give an install its own folder;

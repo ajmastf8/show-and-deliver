@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.8.0 — 2026-12-15
+- **Your library can live in Cloudflare R2 instead of on the server's disk.** Set `STORAGE=r2` and the `R2_*` values in `.env` (see `.env.example`) and client-gallery originals, thumbnails, proxies and portfolio photos and videos are served from the bucket through short-lived signed links, so the server only needs room for its data folder. Downloads, zips, exports, watermarked previews, delete and the duplicate finder all work with bucket files. Installs that don't set it behave exactly as before (`STORAGE=local` is the default).
+- **Moving an existing library is one command.** `php index.php storage:migrate --dry-run` lists what would move, and running it without `--dry-run` pushes originals, thumbnails, proxies and portfolio files, removing each local copy only after the bucket confirms the same size. It can be re-run safely. `php index.php storage:orphans` finds bucket files nothing refers to.
+- **Works behind nginx as well as Apache and LiteSpeed.** New uploads, replacements, drop-gallery uploads and FTP imports all go to the bucket when it is on, two uploads with the same file name still get separate names, and `MEDIA_ACCEL_PREFIX` lets nginx hand on-disk portfolio files back through an internal location.
+
 ## 2.7.3 — 2026-11-10
 - **Galleries show how many pictures they hold.** A client gallery now reads "42 photos · 3 videos" under its title, and the open gallery in the Portfolio admin shows how many of its items are live.
 

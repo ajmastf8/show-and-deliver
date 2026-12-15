@@ -5,6 +5,8 @@
 - **Several installs can share one R2 bucket.** Set `R2_PREFIX` to give an install its own folder;
   uploads, downloads, the FTP inbox and cleanup all stay inside it, and a second install that picks
   the same prefix is refused. Installs with no prefix keep working where they are.
+- **Move an existing install to a prefix with `storage:reprefix`.** It copies inside the bucket while the
+  site stays up, and removes the old copies only when you ask and each new one matches in size.
 - **Fixed: `storage:orphans --delete` could remove files that were not strays.** It looked at the whole
   bucket, including files waiting in `imports/`. It now looks only at this install's media folders.
 

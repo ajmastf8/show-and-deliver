@@ -2023,6 +2023,8 @@ migrateIfNeeded();
 //
 //   php index.php storage:migrate [--dry-run]   push what is still on disk
 //   php index.php storage:orphans [--delete]    bucket objects nothing refers to
+//   php index.php storage:reprefix [--from=P] [--to=P] [--dry-run] [--delete-old]
+//                                               move this install to another R2_PREFIX
 //
 // Both need STORAGE=r2 and the R2_* settings. They are safe to repeat: a file
 // already in the bucket is skipped, and a local file is only removed once the
@@ -2137,6 +2139,67 @@ function storageMigrate(bool $dry) {
     if ($failed) { echo "$failed failure(s): see above; run again after fixing the cause.\n"; exit(1); }
 }
 
+// Move this install's objects from one bucket prefix to another, with no
+// downtime. A side left out means the current R2_PREFIX; "" is the bucket root.
+//   1. storage:reprefix --to=name        copy; the site keeps using the old keys
+//   2. set R2_PREFIX=name in .env
+//   3. storage:reprefix --from=          copy anything uploaded in between
+//   4. hours later (signed links to the old keys have expired):
+//      storage:reprefix --from= --delete-old
+// Copies are server-side. An old object is deleted only when the same key at
+// the new prefix has the same size, and only once .env points at the new one.
+function storageReprefix(?string $from, ?string $to, bool $dry, bool $deleteOld) {
+    storageCliGuard();
+    $die = function (string $why) { fwrite(STDERR, "$why\n"); exit(1); };
+    $from = $from === null ? storagePrefix() : storageNormalizePrefix($from);
+    $to = $to === null ? storagePrefix() : storageNormalizePrefix($to);
+    if ($from === null || $to === null) $die('Not a usable prefix.');
+    if ($from === $to) $die('The two prefixes are the same. Give --to=name (before changing R2_PREFIX) or --from= (after).');
+    if ($deleteOld && $to !== storagePrefix()) $die('--delete-old only works once R2_PREFIX in .env is the new prefix.');
+
+    $c = storageClient();
+    if (!$dry) {
+        // Never move out of, or into, a prefix another install holds.
+        if ($c->head($from . STORAGE_OWNER_MARKER) && !storageOwnsPrefix($from)) $die('Another install owns the source prefix.');
+        if (!storageOwnsPrefix($to)) $die('Another install owns the destination prefix.');
+    }
+    $list = function (string $prefix) use ($c) {
+        $out = [];
+        foreach (array_merge(STORAGE_AREAS, ['imports']) as $area) {
+            foreach ($c->listObjects("$prefix$area/") as $o) $out[substr($o['key'], strlen($prefix))] = $o['size'];
+        }
+        return $out;
+    };
+    $old = $list($from);
+    $new = $list($to);
+    $copied = 0; $bytes = 0; $failed = 0; $deleted = 0;
+    foreach ($old as $name => $size) {
+        if (($new[$name] ?? null) === $size) continue;
+        if ($dry) { $copied++; $bytes += $size; continue; }
+        try {
+            $c->copyLarge($from . $name, $to . $name, $size, 512 * 1024 * 1024, false, storageMime($name));
+            $head = $c->head($to . $name);
+            if (!$head || $head['size'] !== $size) throw new S3Exception('size mismatch after copy');
+            $new[$name] = $size;
+            $copied++; $bytes += $size;
+            if ($copied % 100 === 0) echo "  copied $copied...\n";
+        } catch (Throwable $e) {
+            $failed++;
+            fwrite(STDERR, "  failed: $name: {$e->getMessage()}\n");
+        }
+    }
+    if ($deleteOld && !$dry && !$failed) {
+        foreach ($old as $name => $size) {
+            if (($new[$name] ?? null) === $size) { $c->delete($from . $name); $deleted++; }
+        }
+        $c->delete($from . STORAGE_OWNER_MARKER);
+    }
+    echo count($old) . " object(s) at \"$from\". " . ($dry ? '[dry run] would copy ' : 'Copied ')
+        . "$copied (" . storageHuman($bytes) . ') to "' . $to . '"'
+        . ($deleteOld ? ($dry ? ', then delete the old ones' : ", deleted $deleted old") : '') . ".\n";
+    if ($failed) $die("$failed failure(s); nothing was deleted. Run again after fixing the cause.");
+}
+
 // Only this install's own media folders are looked at, never the import inbox
 // and never another install's prefix.
 // Bucket keys that nothing refers to: leftovers from a file removed over FTP,
@@ -2249,8 +2312,17 @@ if (PHP_SAPI === 'cli') {
     }
     if (($argv[1] ?? '') === 'storage:migrate') { storageMigrate(in_array('--dry-run', $argv, true)); exit(0); }
     if (($argv[1] ?? '') === 'storage:orphans') { storageOrphans(in_array('--delete', $argv, true)); exit(0); }
+    if (($argv[1] ?? '') === 'storage:reprefix') {
+        $opt = ['from' => null, 'to' => null];
+        foreach (array_slice($argv, 2) as $a) {
+            if (preg_match('/^--(from|to)=(.*)$/', $a, $m)) $opt[$m[1]] = $m[2];
+            elseif ($a !== '--dry-run' && $a !== '--delete-old') { fwrite(STDERR, "Unknown option: $a\n"); exit(1); }
+        }
+        storageReprefix($opt['from'], $opt['to'], in_array('--dry-run', $argv, true), in_array('--delete-old', $argv, true));
+        exit(0);
+    }
     if (($argv[1] ?? '') !== 'portfolio:process') {
-        fwrite(STDERR, "Usage: php index.php portfolio:process | import:sync | storage:migrate [--dry-run] | storage:orphans [--delete] | admin:reset-password [new-password]\n");
+        fwrite(STDERR, "Usage: php index.php portfolio:process | import:sync | storage:migrate [--dry-run] | storage:orphans [--delete] | storage:reprefix [--from=P] [--to=P] [--dry-run] [--delete-old] | admin:reset-password [new-password]\n");
         exit(1);
     }
     do {

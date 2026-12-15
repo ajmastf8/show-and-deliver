@@ -185,10 +185,10 @@ class S3Client {
      * multipart copy in $partSize pieces (UploadPartCopy). The bytes never leave
      * the provider.
      */
-    public function copyLarge($fromKey, $toKey, $size, $partSize = 512 * 1024 * 1024, $forceMultipart = false) {
+    public function copyLarge($fromKey, $toKey, $size, $partSize = 512 * 1024 * 1024, $forceMultipart = false, $contentType = 'application/octet-stream') {
         if (!$forceMultipart && $size <= self::copyLimit()) { $this->copy($fromKey, $toKey); return; }
         $source = '/' . rawurlencode($this->bucket) . '/' . $this->encodeKey($fromKey);
-        $id = $this->createMultipart($toKey);
+        $id = $this->createMultipart($toKey, $contentType);
         try {
             $parts = [];
             for ($n = 1, $offset = 0; $offset < $size; $n++, $offset += $partSize) {

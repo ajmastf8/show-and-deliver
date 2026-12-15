@@ -54,7 +54,11 @@ function storageConfigured(): bool {
  * install would sit inside another's files.
  */
 function storagePrefix(): ?string {
-    $raw = trim(trim((string)env('R2_PREFIX', '')), '/');
+    return storageNormalizePrefix((string)env('R2_PREFIX', ''));
+}
+
+function storageNormalizePrefix(string $raw): ?string {
+    $raw = trim(trim($raw), '/');
     if ($raw === '') return '';
     $parts = explode('/', $raw);
     foreach ($parts as $p) {
@@ -69,9 +73,10 @@ function storagePrefix(): ?string {
  * lives in site-data/data/, so it travels with the install when it is moved.
  * Throws if the bucket cannot be asked.
  */
-function storageOwnsPrefix(): bool {
-    static $owns = null;
-    if ($owns !== null) return $owns;
+function storageOwnsPrefix(?string $prefix = null): bool {
+    static $owns = [];
+    $prefix = $prefix ?? storagePrefix();
+    if (isset($owns[$prefix])) return $owns[$prefix];
     $idFile = DATA_DIR . '/storage-id';
     $id = trim((string)@file_get_contents($idFile));
     if ($id === '') {
@@ -82,7 +87,7 @@ function storageOwnsPrefix(): bool {
         if ($id === '') throw new S3Exception("Cannot write $idFile");
     }
     $c = storageClient();
-    $key = storagePrefix() . STORAGE_OWNER_MARKER;
+    $key = $prefix . STORAGE_OWNER_MARKER;
     if (!$c->head($key)) $c->put($key, $id, 'text/plain');
     $tmp = tempnam(sys_get_temp_dir(), 'sdo');
     try {
@@ -91,7 +96,7 @@ function storageOwnsPrefix(): bool {
     } finally {
         @unlink($tmp);
     }
-    return $owns = hash_equals($owner, $id);
+    return $owns[$prefix] = hash_equals($owner, $id);
 }
 
 /** Remote storage is on and usable. A bad config falls back to local rather than breaking uploads. */

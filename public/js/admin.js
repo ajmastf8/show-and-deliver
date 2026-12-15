@@ -176,8 +176,9 @@ document.addEventListener('DOMContentLoaded', () => {
       showAuth(null); show($('app'));
       await Promise.all([loadData(), loadHeaderConfig()]);
       renderAll();
-      // Come back to whichever side of the app you were last working on.
-      if (lastTab() === 'portfolio') setScreen('portfolio');
+      // Open on Client delivery. Signing in should land you on the day-to-day
+      // side of the app, not wherever the Portfolio tab was left last.
+      setScreen('library');
     } else if (resetToken()) {
       showAuth('auth-reset');
     } else {
@@ -356,17 +357,15 @@ document.addEventListener('DOMContentLoaded', () => {
     $('screen-portfolio').hidden = screen !== 'portfolio';
     $('tab-portfolio').classList.toggle('active', screen === 'portfolio');
     $('tab-delivery').classList.toggle('active', screen === 'library' || screen === 'upload');
+    // New menu follows the tab: portfolio things on Portfolio, client things
+    // on Client delivery.
+    const scope = screen === 'portfolio' ? 'pf' : 'client';
+    document.querySelectorAll('#new-menu [data-scope]').forEach(b => { b.hidden = b.dataset.scope !== scope; });
     if (screen === 'upload') renderUpload();
     if (screen === 'portfolio' && window.SDPortfolio) window.SDPortfolio.open();
   }
-  $('tab-portfolio').addEventListener('click', () => { rememberTab('portfolio'); setScreen('portfolio'); });
-  $('tab-delivery').addEventListener('click', () => { rememberTab('delivery'); setScreen('library'); });
-  function rememberTab(which) {
-    try { localStorage.setItem('admin2:tab', which); } catch (_) {}
-  }
-  function lastTab() {
-    try { return localStorage.getItem('admin2:tab') || 'delivery'; } catch (_) { return 'delivery'; }
-  }
+  $('tab-portfolio').addEventListener('click', () => setScreen('portfolio'));
+  $('tab-delivery').addEventListener('click', () => setScreen('library'));
   function renderAll() {
     updateUploadsCount();
     renderRail();
@@ -563,7 +562,45 @@ document.addEventListener('DOMContentLoaded', () => {
         </div>`;
       }).join('');
 
-    let html = `<div class="rail-section-label">Library</div>`;
+    // Recent: client delivery collections and galleries created in the last
+    // few days, surfaced at the top so a just-made delivery is one click away
+    // instead of buried in its collection. One list, strictly newest first,
+    // so a gallery made an hour ago sits above a collection from last week.
+    const RECENT_DAYS = 5;
+    const recentCutoff = Date.now() - RECENT_DAYS * 86400000;
+    const createdSince = (item) => {
+      const t = Date.parse(item.createdAt || '');
+      return Number.isFinite(t) && t >= recentCutoff;
+    };
+    const recent = [
+      ...state.collections
+        .filter(c => (c.type || 'proofing') === 'proofing' && createdSince(c))
+        .map(c => ({ kind: 'collection', item: c })),
+      ...state.galleries
+        .filter(g => g.active !== false && g.type === 'proofing' && createdSince(g))
+        .map(g => ({ kind: 'gallery', item: g })),
+    ].sort((a, b) => Date.parse(b.item.createdAt) - Date.parse(a.item.createdAt));
+
+    let html = '';
+    if (recent.length) {
+      html += `<div class="rail-section-label">Recent</div>`;
+      html += `<div class="rail-section-hint">New in the last ${RECENT_DAYS} days</div>`;
+      html += recent.map(({ kind, item }) => {
+        if (kind === 'collection') {
+          const count = all.filter(g => g.collectionId === item.id).length;
+          return `<div class="rail-row compact recent" data-recent-collection="${item.id}" title="Collection">
+            <span class="rail-name">${escapeHtml(titleCase(item.name))}</span>
+            <span class="rail-count">${count}</span>
+          </div>`;
+        }
+        return `<div class="rail-row compact recent" data-recent-gallery="${item.id}" title="Gallery">
+          <span class="rail-name">${escapeHtml(item.name)}</span>
+          <span class="rail-count">${item.videoCount || 0}</span>
+        </div>`;
+      }).join('');
+    }
+
+    html += `<div class="rail-section-label">Library</div>`;
     html += railRow('all', 'Everything', all.length);
     html += railRow('archive', 'Archive', archived);
 
@@ -588,6 +625,25 @@ document.addEventListener('DOMContentLoaded', () => {
     });
     rail.querySelectorAll('[data-new-collection]').forEach(el => {
       el.addEventListener('click', () => openCollectionModal(null, el.getAttribute('data-new-collection')));
+    });
+
+    // Recent rows: a collection scopes the rail to it; a gallery opens it.
+    rail.querySelectorAll('[data-recent-collection]').forEach(el => {
+      el.addEventListener('click', () => {
+        state.rail = el.getAttribute('data-recent-collection');
+        state.centreGalleryId = null; contentGid = null; closeDrawerForce();
+        setScreen('library');
+        clearSelection();
+        renderRail(); renderCentre();
+        setRailOpen(false);
+      });
+    });
+    rail.querySelectorAll('[data-recent-gallery]').forEach(el => {
+      el.addEventListener('click', () => {
+        openGallery(el.getAttribute('data-recent-gallery'));
+        renderRail();
+        setRailOpen(false);
+      });
     });
   }
 
@@ -1028,8 +1084,11 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!g) { backToLibrary(); return; }
     contentGid = g.id;
     selectedItemId = null;
+    contentSelectMode = false;
+    contentSelection.clear();
     const isProofing = g.type === 'proofing';
     const badge = isProofing ? 'Client gallery' : 'Portfolio';
+    const dropBadge = (g.drop && g.drop.enabled) ? '<span class="gv-badge drop-badge">Drop</span>' : '';
     const link = galleryPublicUrl(g) || '';
     const meta = [`${g.videoCount || 0} items`, `${g.viewCount || 0} views`];
     if (g.lastViewedAt) meta.push('last viewed ' + shortDate(g.lastViewedAt));
@@ -1042,6 +1101,7 @@ document.addEventListener('DOMContentLoaded', () => {
           <div class="gv-title-row">
             <h1 class="gv-title">${escapeHtml(g.name)}</h1>
             <span class="gv-badge">${badge}</span>
+            ${dropBadge}
             <div class="gv-actions">
               <button class="link-btn accent" data-gv="settings">Settings</button>
               ${isProofing ? `<button class="link-btn accent" data-gv="comments">Comments</button>` : ''}
@@ -1063,6 +1123,7 @@ document.addEventListener('DOMContentLoaded', () => {
               <label class="btn-primary small">Add files<input type="file" id="gv-file" accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov,.m4v,image/jpeg,image/png,image/webp,image/gif,.jpg,.jpeg,.png,.webp,.gif" multiple hidden></label>
               <button class="link-btn accent" data-gv="header">Add section header</button>
               <button class="link-btn accent" data-gv="import">Import from server</button>
+              ${isProofing ? `<button class="link-btn accent${g.drop && g.drop.enabled ? ' drop-on' : ''}" data-gv="drop">${g.drop && g.drop.enabled ? 'Drop link' : 'Create drop link'}</button>` : ''}
               <button class="link-btn muted" data-gv="refresh">Refresh metadata</button>
             </div>
           </div>
@@ -1087,6 +1148,7 @@ document.addEventListener('DOMContentLoaded', () => {
     else if (act === 'comments') openDrawer('comments');
     else if (act === 'deliver') openPackageModal('gallery', g.id, g.name);
     else if (act === 'import') { contentGid = g.id; openImportModal(); }
+    else if (act === 'drop') { openDropModal(g); }
     else if (act === 'copy') { copyText(window.location.origin + '/gallery/' + g.token); }
     else if (act === 'open') { window.open(window.location.origin + '/gallery/' + g.token, '_blank', 'noopener'); }
     else if (act === 'refresh') {
@@ -1145,6 +1207,9 @@ document.addEventListener('DOMContentLoaded', () => {
     if (state.drawer.galleryId && state.drawer.dirty && !confirm('Discard unsaved changes?')) return;
     state.centreGalleryId = null;
     contentGid = null;
+    contentSelectMode = false;
+    contentSelection.clear();
+    const cbar = $('bulk-bar'); if (cbar) { cbar.classList.remove('show'); cbar.hidden = true; }
     clearInterval(importWatchTimer);
     importWatchTimer = null;
     closeDrawerForce();
@@ -1646,6 +1711,13 @@ document.addEventListener('DOMContentLoaded', () => {
   let contentSortable = null;
   let contentSort = { by: 'custom', dir: 'asc' };
   let contentCoverId = null;
+  let lastContentStats = {};
+  // Multi-select for deleting items in bulk. Off by default: a normal click
+  // plays a file or picks a row for the preview, which is what you want while
+  // curating. Turned on, a click toggles a checkbox and the bulk bar appears.
+  let contentSelectMode = false;
+  const contentSelection = new Set();
+  let contentLastClicked = null;
   const SORT_NAMES = { name: 'file name', captured: 'capture time', added: 'date added' };
 
   async function loadContent() {
@@ -1657,6 +1729,7 @@ document.addEventListener('DOMContentLoaded', () => {
     contentSort = (data && data.sort) || { by: 'custom', dir: 'asc' };
     contentCoverId = (data && data.coverId) || null;
     const stats = (data && data.stats) || {};
+    lastContentStats = stats;
     renderContentItems(contentItems, stats);
   }
 
@@ -1668,12 +1741,16 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!items.length) { list.innerHTML = `<div class="drawer-empty">No items yet. Use “Add files”.</div>`; return; }
     const sorted = contentSort.by !== 'custom' && !isPortfolio;
     list.classList.toggle('is-sorted', sorted);
-    const sortNote = sorted
+    list.classList.toggle('is-selecting', contentSelectMode);
+    const sortNote = sorted && !contentSelectMode
       ? `<div class="sort-note">Shown by ${SORT_NAMES[contentSort.by]} (${contentSort.dir === 'desc' ? 'descending' : 'ascending'}). Set the order back to “My order” in Settings to drag items.</div>`
       : '';
-    list.innerHTML = sortNote + items.map(entry => {
+    const selectHead = renderSelectHead(items);
+    list.innerHTML = sortNote + selectHead + items.map(entry => {
       if (entry.type === 'header') {
-        return `<div class="admin-header-item" data-id="${entry.id}" data-type="header">
+        const hChecked = contentSelection.has(entry.id);
+        return `<div class="admin-header-item${hChecked ? ' selected' : ''}" data-id="${entry.id}" data-type="header">
+          ${contentSelectMode ? `<span class="item-check${hChecked ? ' on' : ''}" aria-hidden="true">${hChecked ? '✓' : ''}</span>` : ''}
           <span class="drag-handle">≡</span>
           <input type="text" class="title-input header-text-input" value="${escapeHtml(entry.text)}">
           <button class="btn-icon delete-btn" title="Delete header">×</button>
@@ -1686,29 +1763,129 @@ document.addEventListener('DOMContentLoaded', () => {
       else if (isPhoto) media = `<img src="/uploads/${encodeURIComponent(entry.filename)}" class="admin-thumb">`;
       else media = `<video src="/uploads/${encodeURIComponent(entry.filename)}" muted preload="metadata" class="admin-thumb"></video>`;
       const dlCount = dlItems[entry.id] || 0;
-      return `<div class="admin-video-item${entry.id === selectedItemId ? ' selected' : ''}" data-id="${entry.id}">
+      const checked = contentSelection.has(entry.id);
+      return `<div class="admin-video-item${entry.id === selectedItemId && !contentSelectMode ? ' selected' : ''}${checked ? ' checked' : ''}" data-id="${entry.id}">
+        ${contentSelectMode ? `<span class="item-check${checked ? ' on' : ''}" aria-hidden="true">${checked ? '✓' : ''}</span>` : ''}
         <span class="drag-handle">≡</span>
         <button class="thumb-play" title="Preview">${media}<span class="thumb-play-icon">${isPhoto ? '⤢' : '▶'}</span></button>
         <input type="text" class="title-input" value="${escapeHtml(entry.title)}">
-        <span class="video-dl-count" title="${dlCount} downloads">↓ ${dlCount}</span>
+        ${contentSelectMode ? '' : `<span class="video-dl-count" title="${dlCount} downloads">↓ ${dlCount}</span>
         ${isPortfolio || entry.type !== 'photo' && entry.type !== 'video' ? '' : `<button class="btn-icon cover-btn${entry.id === contentCoverId ? ' is-cover' : ''}" title="${entry.id === contentCoverId ? 'This is the cover' : 'Use as gallery cover'}">★</button>`}
         <button class="btn-icon replace-btn" title="Replace file">↻</button>
         ${isPortfolio ? `<button class="btn-icon desc-btn${entry.description ? ' has-description' : ''}" title="Caption box">&para;</button>` : ''}
         ${isPhoto ? '' : `<button class="btn-icon cc-btn${(entry.captions && entry.captions.length) ? ' has-captions' : ''}" title="Captions">CC</button>`}
         ${isPhoto ? '' : `<button class="btn-icon thumb-btn" title="Set thumbnail">▦</button>`}
         <button class="btn-icon toggle-vis ${entry.visible ? '' : 'hidden-video'}" title="${entry.visible ? 'Visible' : 'Hidden'}">${entry.visible ? '◉' : '○'}</button>
-        <button class="btn-icon delete-btn" title="Delete">×</button>
+        <button class="btn-icon delete-btn" title="Delete">×</button>`}
       </div>`;
     }).join('');
     if (contentSortable) { try { contentSortable.destroy(); } catch (_) {} }
     contentSortable = Sortable.create(list, {
       handle: '.drag-handle', animation: 150, ghostClass: 'sortable-ghost', dragClass: 'sortable-drag',
-      disabled: sorted,
+      disabled: sorted || contentSelectMode,
       onEnd: async () => {
         const order = Array.from(list.querySelectorAll('.admin-video-item, .admin-header-item')).map(i => i.dataset.id);
         await fetch(`/api/admin/client/galleries/${contentGid}/order`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ order }) });
       },
     });
+    // The content view has no floating bar of its own; make sure the gallery
+    // list's one is not left showing behind it.
+    renderContentBulkBar();
+  }
+
+  // ==========================================================================
+  // Select mode (bulk delete)
+  //
+  // A deliberate mode, not always-on checkboxes: while curating, a click should
+  // play a file, and checkboxes on every row would only be noise. The way in is
+  // the little checkbox at the top-left of the list — the slot the row
+  // checkboxes drop into — which reads "Select" when off and becomes a
+  // select-all box when on. The tools live on that same line, not a floating bar
+  // at the bottom of the scroll area, so they are in reach however long the
+  // gallery is. Deleting is one request per item, the same call the single-row ×
+  // uses, so nothing new happens server side.
+  // ==========================================================================
+  function selectableIds() {
+    return contentItems.map(i => i.id);
+  }
+
+  // The select row: the checkbox that opens the mode (then selects all/none),
+  // a count, and the Delete / Done tools. It stays put at the top of the list.
+  function renderSelectHead(items) {
+    const ids = items.map(i => i.id);
+    const picked = ids.filter(id => contentSelection.has(id)).length;
+    const allOn = ids.length > 0 && picked === ids.length;
+    const someOn = picked > 0 && !allOn;
+    const label = contentSelectMode
+      ? (picked ? `${picked} selected` : `${ids.length} item${ids.length === 1 ? '' : 's'}`)
+      : 'Select';
+    const tools = contentSelectMode
+      ? `<button type="button" class="list-select-delete" data-select-delete${picked ? '' : ' disabled'}>Delete${picked ? ' ' + picked : ''}</button>
+         <button type="button" class="list-select-done" data-select-done>Done</button>`
+      : '';
+    return `<div class="list-select-head${contentSelectMode ? ' on' : ''}">
+      <button type="button" class="item-check head-check${allOn ? ' on' : ''}${someOn ? ' some' : ''}"
+        data-select-head role="checkbox" aria-checked="${allOn ? 'true' : (someOn ? 'mixed' : 'false')}"
+        title="${contentSelectMode ? (allOn ? 'Clear selection' : 'Select all') : 'Select items to delete'}">${allOn ? '✓' : (someOn ? '−' : '')}</button>
+      <span class="list-select-label">${label}</span>
+      <span class="list-select-tools">${tools}</span>
+    </div>`;
+  }
+
+  function toggleContentItem(id, range) {
+    if (range && contentLastClicked) {
+      const order = selectableIds();
+      const from = order.indexOf(contentLastClicked);
+      const to = order.indexOf(id);
+      if (from !== -1 && to !== -1) {
+        const [a, b] = from < to ? [from, to] : [to, from];
+        for (let i = a; i <= b; i++) contentSelection.add(order[i]);
+      } else contentSelection.add(id);
+    } else if (contentSelection.has(id)) {
+      contentSelection.delete(id);
+    } else {
+      contentSelection.add(id);
+    }
+    contentLastClicked = id;
+    renderContentItems(contentItems, lastContentStats);
+  }
+
+  function setSelectMode(on) {
+    contentSelectMode = on;
+    contentSelection.clear();
+    contentLastClicked = null;
+    renderContentItems(contentItems, lastContentStats);
+  }
+
+  // The content view keeps its tools on the select row, so the shared floating
+  // bar is only used by the gallery list. Make sure it is hidden while a gallery
+  // is open so the two never both show.
+  function renderContentBulkBar() {
+    const bar = $('bulk-bar');
+    if (bar) { bar.classList.remove('show'); bar.hidden = true; }
+  }
+
+  async function deleteSelectedItems() {
+    const ids = [...contentSelection];
+    if (!ids.length) return;
+    const ok = await confirmModal({
+      title: 'Delete items',
+      message: `Delete ${ids.length} item${ids.length === 1 ? '' : 's'}? This cannot be undone.`,
+      okText: 'Delete', danger: true,
+    });
+    if (!ok) return;
+    let done = 0, failed = 0;
+    for (const id of ids) {
+      try {
+        const res = await fetch(`/api/admin/client/galleries/${contentGid}/items/${id}`, { method: 'DELETE' });
+        if (res.ok) done++; else failed++;
+      } catch (_) { failed++; }
+    }
+    contentSelection.clear();
+    contentSelectMode = false;
+    await loadContent();
+    if (state.centreGalleryId) await loadData().then(renderGalleryView);
+    toast(failed ? `Deleted ${done}, ${failed} failed` : `Deleted ${done} item${done === 1 ? '' : 's'}`);
   }
 
   // ==========================================================================
@@ -1797,6 +1974,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // The title field fills most of a row, so clicking it is the usual way a row
   // gets "picked" — keep selection in step with it.
   document.addEventListener('focusin', (e) => {
+    if (contentSelectMode) return;
     const row = e.target.closest && e.target.closest('.admin-video-item');
     if (row) selectItem(row.dataset.id);
   });
@@ -1831,6 +2009,11 @@ document.addEventListener('DOMContentLoaded', () => {
     if (document.querySelector('.modal:not([hidden])')) return;
     if (thumbPicker.classList.contains('open')) return;
     if (!document.getElementById('content-list')) return;
+    if (contentSelectMode) {
+      // Select mode: Escape leaves, Space/arrows don't play or move the pick.
+      if (e.key === 'Escape') { e.preventDefault(); setSelectMode(false); }
+      return;
+    }
     if (isSpace(e)) {
       if (!selectedItemId) return;
       e.preventDefault();
@@ -1853,6 +2036,38 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
   document.addEventListener('click', async (e) => {
+    // The list-head checkbox: opens the mode, then selects all / clears.
+    const head = e.target.closest('[data-select-head]');
+    if (head) {
+      e.preventDefault();
+      if (!contentSelectMode) { setSelectMode(true); return; }
+      const ids = selectableIds();
+      const allOn = ids.length > 0 && ids.every(id => contentSelection.has(id));
+      contentSelection.clear();
+      if (!allOn) ids.forEach(id => contentSelection.add(id));
+      renderContentItems(contentItems, lastContentStats);
+      return;
+    }
+    if (e.target.closest('[data-select-done]')) {
+      e.preventDefault();
+      setSelectMode(false);
+      return;
+    }
+    if (e.target.closest('[data-select-delete]')) {
+      e.preventDefault();
+      deleteSelectedItems();
+      return;
+    }
+    // In select mode a click anywhere on a row toggles it — except the title
+    // field and the drag handle, which keep their normal use.
+    if (contentSelectMode) {
+      const srow = e.target.closest('.admin-video-item, .admin-header-item');
+      if (srow && !e.target.closest('input, .drag-handle')) {
+        e.preventDefault();
+        toggleContentItem(srow.dataset.id, e.shiftKey);
+        return;
+      }
+    }
     const play = e.target.closest('.thumb-play');
     if (play) { e.preventDefault(); openPreview(play.closest('.admin-video-item').dataset.id); return; }
     const row = e.target.closest('.admin-video-item');
@@ -1908,17 +2123,16 @@ document.addEventListener('DOMContentLoaded', () => {
     if (th && contentGid) { openThumbForItem(th.closest('.admin-video-item').dataset.id); return; }
   });
 
-  // Replace file
+  // Replace file: goes through the same upload queue as drop / Add files, so it
+  // gets the progress row, chunked resume for large files, retries and Pause.
   let replaceVideoId = null;
-  $('replace-file-input').addEventListener('change', () => {
-    const file = $('replace-file-input').files[0];
-    if (!file || !replaceVideoId) return;
-    const fd = new FormData(); fd.append('file', file);
-    const xhr = new XMLHttpRequest();
-    xhr.addEventListener('load', () => { if (xhr.status >= 200 && xhr.status < 300) loadContent(); else toast('Replace failed'); replaceVideoId = null; $('replace-file-input').value = ''; });
-    xhr.addEventListener('error', () => { toast('Replace failed'); replaceVideoId = null; $('replace-file-input').value = ''; });
-    xhr.open('PUT', `/api/admin/client/galleries/${contentGid}/items/${replaceVideoId}/replace`);
-    xhr.send(fd);
+  $('replace-file-input').addEventListener('change', (e) => {
+    const file = filterMediaFiles(e.target.files)[0];
+    const vid = replaceVideoId;
+    replaceVideoId = null; e.target.value = '';
+    if (!vid) return;
+    if (!file) { toast('Unsupported file type'); return; }
+    enqueueFiles([file], contentGid, vid);
   });
 
   // ==========================================================================
@@ -2036,14 +2250,14 @@ document.addEventListener('DOMContentLoaded', () => {
   function titleFromFilename(fn) {
     return fn.replace(/\.[^.]+$/, '').replace(/^\d{10,}-/, '').replace(/[_-]/g, ' ').replace(/\s+/g, ' ').trim() || 'Untitled';
   }
-  function enqueueFiles(files, gid) {
+  function enqueueFiles(files, gid, replaceId) {
     gid = gid || state.upload.destination.galleryId;
     if (!gid) { toast('Pick a destination gallery first'); return; }
     files.forEach(file => {
       state.upload.queue.push({
         id: 'u' + Date.now() + Math.random().toString(36).slice(2, 6),
         file, name: file.name, size: file.size, title: titleFromFilename(file.name),
-        galleryId: gid, pct: 0, status: 'waiting', error: '', retries: 0, xhr: null, uploaded: null,
+        galleryId: gid, replaceId: replaceId || null, pct: 0, status: 'waiting', error: '', retries: 0, xhr: null, uploaded: null,
         // Chunked-upload bookkeeping; unused for small multipart uploads.
         uploadId: null, sent: 0, chunkBytes: PREFERRED_CHUNK_BYTES,
       });
@@ -2138,7 +2352,7 @@ document.addEventListener('DOMContentLoaded', () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(item.portfolioGalleryId
           ? { target: 'portfolio', galleryId: item.portfolioGalleryId }
-          : { target: 'client', galleryId: item.galleryId, title: item.title }),
+          : { target: 'client', galleryId: item.galleryId, title: item.title, replaceId: item.replaceId || '' }),
       });
       item.uploadId = null;
       item.pct = 100; item.status = 'done'; item.uploaded = uploaded;
@@ -2158,6 +2372,10 @@ document.addEventListener('DOMContentLoaded', () => {
   function startMultipartUpload(item) {
     item.status = 'uploading'; item.error = '';
     const fd = new FormData(); fd.append('file', item.file); fd.append('title', item.title);
+    // Replaces ride the same POST: PHP only parses a multipart body for POST,
+    // so a PUT multipart never reaches $_FILES and the replace would silently
+    // send no file. The server swaps the item when replaceId is present.
+    if (item.replaceId) fd.append('replaceId', item.replaceId);
     const xhr = new XMLHttpRequest(); item.xhr = xhr;
     xhr.upload.addEventListener('progress', (e) => { if (e.lengthComputable) { item.pct = Math.round(e.loaded / e.total * 100); updateQueueProgress(item); } });
     xhr.addEventListener('load', () => {
@@ -2175,6 +2393,7 @@ document.addEventListener('DOMContentLoaded', () => {
       item.xhr = null; pumpQueue();
     });
     xhr.addEventListener('error', () => { failItem(item, 'Connection dropped at ' + item.pct + '%'); item.xhr = null; pumpQueue(); });
+    // Always POST /items: replaces carry replaceId in the body (see above).
     xhr.open('POST', `/api/admin/client/galleries/${item.galleryId}/items`);
     xhr.send(fd);
     renderQueues();
@@ -2892,7 +3111,7 @@ document.addEventListener('DOMContentLoaded', () => {
     $('pk-to').disabled = !pkgEmailConfigured;
     $('pk-to-hint').textContent = pkgEmailConfigured
       ? 'Separate several addresses with commas.'
-      : 'Set up Settings › Email to send from here. The link above works either way — copy it and send it yourself.';
+      : 'Set up Update / Config › Email to send from here. The link above works either way — copy it and send it yourself.';
     updateSendLabel();
   }
 
@@ -2960,6 +3179,174 @@ document.addEventListener('DOMContentLoaded', () => {
     pkgCurrent = null;
     pkgModal.hidden = true;
     toast('Link revoked');
+  });
+
+  // ==========================================================================
+  // Drop link modal
+  // ==========================================================================
+  // A drop is a client gallery other people may add to. The owner sets one shared
+  // password and invites people by email; each invited address is the credential
+  // that person signs in with, which is also what their uploads are credited to.
+  const dropModal = $('drop-modal');
+  let dropGallery = null;   // the gallery being configured
+  let dropInvites = [];     // the current invite list, edited in place
+
+  function dropUrl() { return window.location.origin + '/drop/' + dropGallery.token; }
+
+  function randomPassword() {
+    const words = ['sunset', 'harbor', 'maple', 'copper', 'river', 'canyon', 'amber', 'willow', 'cedar', 'meadow'];
+    const w = () => words[Math.floor(Math.random() * words.length)];
+    return `${w()}-${w()}-${Math.floor(10 + Math.random() * 89)}`;
+  }
+
+  async function openDropModal(g) {
+    closeAllMenus();
+    dropGallery = g;
+    dropInvites = (g.drop && g.drop.invites) ? g.drop.invites.map(i => ({ email: i.email, name: i.name || '' })) : [];
+    const has = !!(g.drop && g.drop.enabled);
+
+    $('dropm-title').textContent = has ? 'Drop link' : 'Create drop link';
+    $('dropm-existing').hidden = !has;
+    $('dropm-deactivate').hidden = !has;
+    $('dropm-save').hidden = !has;
+    $('dropm-link').value = has ? dropUrl() : '';
+    $('dropm-enabled').classList.toggle('on', has);
+    // For a new drop there is nothing to show under "Invited people" yet, so the
+    // field asks who to invite; once the drop exists the label heads a list.
+    $('dropm-invite-label').textContent = has ? 'Invited people' : 'Who to invite';
+    $('dropm-password').value = '';
+    $('dropm-password').placeholder = (g.drop && g.drop.hasPassword) ? 'Password set — type to change' : 'Set a password';
+    $('dropm-photos').checked = !g.drop || g.drop.allowPhotos !== false;
+    $('dropm-videos').checked = !g.drop || g.drop.allowVideos !== false;
+    $('dropm-maxmb').value = (g.drop && g.drop.maxFileMb) || 500;
+    $('dropm-dailycap').value = (g.drop && g.drop.dailyCap) || 0;
+    $('dropm-invite-email').value = '';
+    $('dropm-invite-name').value = '';
+    $('dropm-message').value = '';
+    renderDropInvites();
+    dropModal.hidden = false;
+    // New drop: the first thing to do is set a password, then invite. Existing:
+    // invite the next person.
+    setTimeout(() => (has ? $('dropm-invite-email') : $('dropm-password')).focus(), 50);
+  }
+
+  function renderDropInvites() {
+    const box = $('dropm-invites');
+    if (!dropInvites.length) {
+      box.innerHTML = '<div class="sr-sub" style="padding:6px 0;">No one invited yet.</div>';
+      return;
+    }
+    box.innerHTML = dropInvites.map((inv, i) => `
+      <div class="drop-invite-row">
+        <span class="di-email">${escapeHtml(inv.email)}</span>
+        ${inv.name ? `<span class="di-name">${escapeHtml(inv.name)}</span>` : ''}
+        <button type="button" class="link-btn danger muted" data-drop-uninvite="${i}">Remove</button>
+      </div>`).join('');
+    box.querySelectorAll('[data-drop-uninvite]').forEach(b => b.addEventListener('click', () => {
+      const i = Number(b.getAttribute('data-drop-uninvite'));
+      const email = dropInvites[i] && dropInvites[i].email;
+      dropInvites.splice(i, 1);
+      renderDropInvites();
+      // If the drop already exists, removal is a real server change.
+      if (email && dropGallery.drop && dropGallery.drop.enabled) {
+        fetch(`/api/admin/client/galleries/${dropGallery.id}/drop-uninvite`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email }),
+        }).then(r => r.ok ? r.json() : null).then(d => { if (d) dropInvites = d.invites.map(x => ({ email: x.email, name: x.name || '' })); renderDropInvites(); });
+      }
+    }));
+  }
+
+  // Save the drop's own settings (password, allowances, caps, enabled) — the
+  // invite list rides along on every save so removals stick.
+  async function saveDropSettings() {
+    const body = {
+      drop: {
+        enabled: $('dropm-enabled').classList.contains('on'),
+        allowPhotos: $('dropm-photos').checked,
+        allowVideos: $('dropm-videos').checked,
+        maxFileMb: Math.max(1, Math.min(4096, parseInt($('dropm-maxmb').value, 10) || 500)),
+        dailyCap: Math.max(0, parseInt($('dropm-dailycap').value, 10) || 0),
+        invites: dropInvites,
+      },
+    };
+    if ($('dropm-password').value.trim()) body.drop.password = $('dropm-password').value.trim();
+    const res = await fetch(`/api/admin/client/galleries/${dropGallery.id}`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { toast(data.error || 'Could not save the drop settings'); return false; }
+    return true;
+  }
+
+  $('dropm-password-random').addEventListener('click', () => { $('dropm-password').value = randomPassword(); });
+  $('dropm-copy').addEventListener('click', () => copyText(dropUrl()));
+  $('dropm-open').addEventListener('click', () => window.open(dropUrl(), '_blank', 'noopener'));
+  $('dropm-enabled').addEventListener('click', () => $('dropm-enabled').classList.toggle('on'));
+  $('dropm-close').addEventListener('click', () => { dropModal.hidden = true; });
+  dropModal.querySelector('.modal-backdrop').addEventListener('click', () => { dropModal.hidden = true; });
+
+  $('dropm-save').addEventListener('click', async () => {
+    if (await saveDropSettings()) {
+      await loadData(); renderAll();
+      const g = state.galleries.find(x => x.id === dropGallery.id);
+      if (g) dropGallery = g;
+      toast('Drop settings saved');
+    }
+  });
+
+  $('dropm-send').addEventListener('click', async () => {
+    const email = $('dropm-invite-email').value.trim();
+    const name = $('dropm-invite-name').value.trim();
+    const password = $('dropm-password').value.trim();
+    const enabled = $('dropm-enabled').classList.contains('on');
+    const alreadyHasPassword = !!(dropGallery.drop && dropGallery.drop.hasPassword);
+    if (!email) { toast('Enter an email address to invite'); return; }
+    // A new drop needs a password in the same click that turns it on.
+    if (!alreadyHasPassword && !password) { toast('Set a password for the drop first'); return; }
+    // Make sure the invite is in the list we save.
+    if (!dropInvites.some(i => i.email === email.toLowerCase())) {
+      dropInvites.push({ email: email.toLowerCase(), name });
+    } else {
+      dropInvites = dropInvites.map(i => i.email === email.toLowerCase() ? { email: i.email, name } : i);
+    }
+    // Sending an invite implies the drop is on.
+    if (!enabled) $('dropm-enabled').classList.add('on');
+    if (!await saveDropSettings()) return;
+    renderDropInvites();
+
+    const btn = $('dropm-send');
+    const label = btn.textContent;
+    btn.disabled = true; btn.textContent = 'Sending…';
+    try {
+      const res = await fetch(`/api/admin/client/galleries/${dropGallery.id}/drop-invite`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ to: email, name, password, message: $('dropm-message').value.trim() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      toast(res.ok ? `Invite sent to ${email}` : (data.error || 'Could not send the invite'));
+      if (res.ok) {
+        $('dropm-invite-email').value = ''; $('dropm-invite-name').value = ''; $('dropm-message').value = '';
+        if (data.invites) { dropInvites = data.invites.map(x => ({ email: x.email, name: x.name || '' })); renderDropInvites(); }
+        await loadData(); renderAll();
+        $('dropm-existing').hidden = false;
+        $('dropm-deactivate').hidden = false;
+        $('dropm-save').hidden = false;
+        $('dropm-link').value = dropUrl();
+      }
+    } finally {
+      btn.disabled = false; btn.textContent = label;
+    }
+  });
+
+  $('dropm-deactivate').addEventListener('click', async () => {
+    if (!await confirmModal({ title: 'Turn off drop', message: 'The drop link stops working immediately. Invited people can no longer sign in, and their existing uploads stay in the gallery.', okText: 'Turn off', danger: true })) return;
+    $('dropm-enabled').classList.remove('on');
+    if (await saveDropSettings()) {
+      dropModal.hidden = true;
+      await loadData(); renderAll();
+      toast('Drop turned off');
+    }
   });
 
   function copyCollectionLink(colId) {

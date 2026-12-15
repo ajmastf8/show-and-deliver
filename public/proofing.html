@@ -8,10 +8,10 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Open+Sans:wght@400;600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
   <noscript><link href="https://fonts.googleapis.com/css2?family=Open+Sans:wght@400;600;700;800&display=swap" rel="stylesheet"></noscript>
-  <link rel="stylesheet" href="/css/style.css?v=17">
-  <link rel="stylesheet" href="/css/proofing.css?v=13">
-  <link rel="stylesheet" href="/css/theme.css?v=5">
-  <script src="/js/theme.js?v=2"></script>
+  <link rel="stylesheet" href="/css/style.css?v=0">
+  <link rel="stylesheet" href="/css/proofing.css?v=0">
+  <link rel="stylesheet" href="/css/theme.css?v=0">
+  <script src="/js/theme.js?v=0"></script>
 </head>
 <body>
   <header class="site-header">
@@ -92,7 +92,10 @@
   <!-- Gallery View -->
   <div id="gallery-view" style="display:none;">
     <header class="proofing-header">
-      <h1 id="gallery-name"></h1>
+      <div class="proofing-title">
+        <h1 id="gallery-name"></h1>
+        <p id="gallery-count" class="proofing-count" hidden></p>
+      </div>
       <div class="proofing-header-actions">
         <span id="viewer-display-name" class="viewer-name-badge"></span>
         <span id="fav-counter" class="fav-counter" hidden></span>
@@ -100,6 +103,19 @@
         <button id="download-all-btn" class="btn btn-primary" style="display:none;">Download All</button>
       </div>
     </header>
+
+    <div id="gallery-sort" class="proofing-sort" hidden>
+      <label for="sort-by" class="proofing-sort-label">Sort</label>
+      <select id="sort-by" class="proofing-sort-select">
+        <option value="custom">Gallery order</option>
+        <option value="name">Name</option>
+        <option value="added">Arrival</option>
+        <option value="captured">Creation</option>
+      </select>
+      <button type="button" id="sort-dir" class="proofing-sort-dir" aria-label="Reverse order" title="Reverse order">
+        <span id="sort-dir-label">A&ndash;Z</span>
+      </button>
+    </div>
 
     <div id="video-list" class="proofing-video-list"></div>
 
@@ -147,9 +163,9 @@
     </div>
   </div>
 
-  <script src="/js/header.js?v=9"></script>
-  <script src="/js/zip-writer.js?v=2"></script>
-  <script src="/js/caption-box.js?v=1"></script>
-  <script src="/js/proofing.js?v=14"></script>
+  <script src="/js/header.js?v=0"></script>
+  <script src="/js/zip-writer.js?v=0"></script>
+  <script src="/js/caption-box.js?v=0"></script>
+  <script src="/js/proofing.js?v=0"></script>
 </body>
 </html>

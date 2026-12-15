@@ -1,5 +1,69 @@
 # Changelog
 
+## 2.7.3 — 2026-11-10
+- **Galleries show how many pictures they hold.** A client gallery now reads "42 photos · 3 videos" under its title, and the open gallery in the Portfolio admin shows how many of its items are live.
+
+## 2.7.2 — 2026-11-10
+- **The New button follows the tab you're on.** On Portfolio it offers Gallery and Category; on Client delivery it offers Gallery, Collection and Upload files. Before, both sets were listed together under long names, and picking the other tab's item switched tabs under you.
+
+## 2.7.1 — 2026-11-09
+- **Fixed: creating a drop had nowhere to type the invited email.** The invite field only appeared on a drop that already existed, so on a brand-new drop the "who to invite" inputs were hidden and the modal was missing the one thing it needed. The invite field is always visible now — headed "Who to invite" for a new drop and "Invited people" once it exists.
+
+## 2.7.0 — 2026-11-08
+- **Drop galleries — give someone a link and a password, and they can add to a gallery and see what's in it.** A client gallery can be turned into a *drop*: one URL, one shared password, and an invite list. You invite people by email from the gallery's **Create drop link** button; each invited address is the credential they sign in with, and their uploads are credited to them (by name, if you gave one). Open the button to set the password, choose photos/videos, a per-file size cap and an optional daily upload cap, then invite someone and the link and password are emailed to them. Removing an invite closes that person's access immediately. The page looks and works like a client gallery, with an upload zone at the top. Uploads ride the same chunked pipeline the admin uses, so a multi-GB video isn't capped by the host's `post_max_size`. The password gates the page and adding, not the files themselves — a direct file URL works, exactly as it does for any gallery.
+- **The admin now opens on Client delivery.** Signing in (and every reload) used to return you to whichever tab you last used, which meant it kept opening on Portfolio if you'd ended there. It always lands on Client delivery now; switching tabs still works, it just isn't carried over to the next load.
+
+## 2.6.2 — 2026-11-07
+- **Update, Email and API are now one rail entry, "Update / Config".** The three pages shared a home already, so they've collapsed into a single entry with three tabs — Update, Email Config and API — which takes Email and API off the rail on their own. Nothing moved functionally: the same controls, exports and imports live under the Update tab, the sender/Resend/SMTP fields under Email Config, and the token and site URL under API.
+
+## 2.6.1 — 2026-11-07
+- **Fixed: two client-gallery uploads with the same file name in the same second could overwrite each other.** Stored names were built only from the time and the file name, so a second upload of `DSC_0001.jpg` in the same second landed on the same path — one photo's bytes were lost and the other appeared twice in the gallery. Cameras reuse names (every body counts up from `DSC_0001`), so a gallery fed by more than one photographer, or by parallel API uploads, hit this. Each upload now reserves its own name atomically, keeping the old short name in the common case and adding a counter only on a collision. Applies to the multipart add, the chunked finalize, file replace and folder import.
+- Tracked the release upload tooling (`tools/release/`) so publishing is reproducible.
+
+## 2.6.0 — 2026-11-07
+- **The 2.x rewrite is now the main line.** The folder-backed portfolio, the reworked admin, client delivery galleries and collections, page/portfolio theming, captions, delivery packages and everything shipped through 2.5.13 are now what `main` carries; the 1.6.x single-file line is retired. Installs updating from 1.6.x land here.
+- **Replacing a gallery item's file goes through the upload queue.** The admin's replace button now shows a progress row, chunks large files, can Pause/retry and caches the new file's delivery checksum, instead of sending one bare request. (It also fixes a long-standing bug where a replace sent no file at all: PHP only parses a multipart body for POST, so the old PUT never reached `$_FILES`.)
+
+## 2.5.13 — 2026-11-06
+- **The select tools now sit on the select row, and stay there.** 2.5.12 kept Delete and Done in the floating bar at the bottom of the pane, which on a long gallery meant scrolling to the end to reach them — and Select all put them even further away. The count, **Delete** and **Done** are now on the select row itself, and that row is pinned to the top of the list, so they are in reach however far down you are. The floating bar is not used in the gallery view at all now.
+
+## 2.5.12 — 2026-11-06
+- **The bulk-delete control moved to where it belongs: a checkbox at the top of the item list.** 2.5.11 put a "Select" text button up in the gallery header; it now sits as a small checkbox at the top-left of the list, directly above the column the row checkboxes drop into. Click it to start selecting; click it again to select or clear everything, with the box showing a tick, a dash for a partial pick, or empty. **Done** appears on the right of that line. Same behavior, clearer home.
+
+## 2.5.11 — 2026-11-06
+- **A client gallery now updates itself as files arrive — no clicking required.** The live refresh added in 2.5.7 only offered a "Gallery updated — Refresh" notice; it did not actually bring the new files in. An open gallery now re-renders the new items the moment they land. If the viewer is busy — in the lightbox, or part-way through a comment — it holds off and shows the refresh notice instead, so the page is never rearranged under them. Either way the notice sits at the top of the page now, not the bottom.
+- **Delete many items at once in a client gallery.** The gallery screen in the admin has a **Select** button. Turn it on and each row shows a checkbox: click rows (shift-click for a run), use **Select all**, then **Delete** to remove the batch in one go, with a single confirmation. Press **Esc** or **Done** to leave. Deleting many photos no longer means clicking × on each one in turn.
+
+## 2.5.10 — 2026-11-06
+- **Page assets now version themselves, so a shipped change can't hide behind a browser cache again.** Every page loaded its CSS and JS with a hand-typed number (`proofing.js?v=14` and the like) that had to be bumped by hand whenever the file changed; miss it and a browser keeps running the old script even though the new one is on the server — which is exactly what made 2.5.7's live refresh and sort bar look dead on 2.5.9. The pages are now rendered by the server, which stamps each asset's real last-modified time onto its URL, so the number changes the moment the file does. Nothing to remember, nothing to drift. This is the last release that needed a manual asset bump.
+
+## 2.5.9 — 2026-11-06
+- **Fixed: the client-page live refresh and sort control could appear not to work.** Both live in `proofing.js` and `proofing.css`, which the gallery page loads with a cache-busting `?v=` number. 2.5.7 and 2.5.8 changed those files without moving the number, so a browser that had already visited a gallery kept serving the old script from its cache — the update was on the server, but the page still ran the previous version, with no live refresh and no sort bar. The version numbers are bumped (`proofing.js?v=15`, `proofing.css?v=14`), so every visitor gets the new code. If a gallery still looks stale after updating, one hard refresh (or a private window) clears any copy cached from before.
+
+## 2.5.8 — 2026-11-06
+- **Client galleries open newest-first by default.** The viewer sort control added in 2.5.7 started on your saved "Gallery order"; it now starts on Arrival, newest first, so a client opening a delivery sees the most recently added files at the top straight away. Their choice is still only theirs — the gallery's saved order is untouched — and "Gallery order" brings it back and sticks for that visit, even across a reload. Switching to Name starts A–Z; the date fields start newest-first.
+
+## 2.5.7 — 2026-11-06
+- **A client gallery that's being added to now updates itself, without a reload.** Previously only FTP watch folders could tell an open gallery page that new files had arrived; an upload through the admin or the API was invisible until the client refreshed by hand. Any gallery changed in the last half hour now counts as live, so an open page offers the "Gallery updated — Refresh" banner within 30 seconds of a new arrival. It also re-checks whenever the tab regains focus, so a client who was sitting on a quiet gallery and comes back after you uploaded sees it straight away. Once a gallery goes quiet the polling stops on its own, so a delivered gallery isn't asking forever.
+- **Clients can sort a gallery for themselves — Name, Arrival or Creation, each direction.** A sort bar above the grid lets the viewer reorder by file name (A–Z / Z–A), date added (Arrival), or capture time from EXIF / recorded date (Creation), and reverse it. Their choice is their own for the visit — it never changes the order you saved in the gallery settings, and "Gallery order" puts it back. Section headers stay put; items sort within them. Capture time falls back to date added for files that don't carry a date.
+
+## 2.5.6 — 2026-11-06
+- **Fixed: API uploads showed as "Untitled" instead of the file's name.** The upload API only used a title a client sent explicitly, so any client that omitted it — skipping `-F title=...` on the multipart item upload, or the `"title"` field on the chunked-upload finalize call — left every photo and video named "Untitled" in the gallery. When no title is sent, the server now derives one from the uploaded file's name, the same way the admin uploader and the import folder already do: extension and timestamp prefix stripped, underscores and dashes turned into spaces (`IMG_4821.jpg` → `IMG 4821`). A title you do send is still used exactly as sent.
+
+## 2.5.5 — 2026-11-06
+- **Fixed: the Recent rail now sorts strictly newest first, mixing collections and galleries.** It previously listed every recent collection above every recent gallery, so a gallery made an hour ago could sit below a collection from last week. The one list is now ordered by creation date alone, newest at the top.
+
+## 2.5.4 — 2026-11-06
+- **New: a Recent section at the top of the Client delivery rail.** Collections and galleries created in the last five days are listed above the Library and Client delivery sections, newest first, collections before galleries. A just-made delivery is one click away — pick a recent collection to open its list, or a recent gallery to open it straight away. The section stays out of the way when nothing is new.
+
+## 2.5.3 — 2026-11-06
+- **Fixed: the logo showed twice in the header on collection and delivery pages.** When two logos are set — one for light backgrounds and one for dark — both were drawn stacked instead of one being swapped by the theme, because the rule that hides the unused one was only in a stylesheet those two pages don't load. The swap rule now lives in the shared theme stylesheet, so the header shows a single logo everywhere.
+- **Fixed: a replaced logo could stay invisible for up to a week.** Logo images are cached in the browser for seven days, and a fresh upload kept the same URL, so the old image kept showing until the cache expired. Logo URLs now carry a version taken from the file's timestamp, so a replacement appears immediately.
+
+## 2.5.2 — 2026-11-04
+- **Fixed: a gallery created from inside a collection wasn't added to it.** Making a gallery from the New menu while looking at a collection left "Add to Collection" on "— None —", so the gallery landed ungrouped. That scope now preselects the collection you are in, and you can still change or clear it.
+- **Fixed: the Downloads and Commenting switches were ignored when you picked a collection.** Choosing a collection made the new gallery inherit the collection's settings, which hid those switches and quietly discarded any you had already turned on. If you set either one, the gallery now keeps your choice instead of falling back to the collection's.
+
 ## 2.5.1 — 2026-10-26
 - **Fixed: the per-item Download button was missing in the client gallery viewer on Android Chrome.** The full-screen viewer was sized with `100vh`, which on mobile is the *large* viewport — the height with the browser's toolbars retracted — so while the address bar was showing the viewer extended below the screen and its bottom title bar (where Download sits) was cut off. It now uses `100dvh`, which tracks the visible viewport. "Download All" in the gallery header was never affected, which is why only the in-viewer button appeared to be gone.
 
@@ -80,6 +144,10 @@ Client delivery galleries get a block of per-gallery options in Settings (not in
 - **Search on the all-work index.** A search box narrows the gallery covers by title and category, and composes with the category filter bar rather than replacing it; a category heading hides when nothing under it matches and an empty result says so.
 - **Galleries can contain other galleries.** A folder inside a gallery makes it a collection: it lists its child galleries as cover cards and can still hold its own pictures. Nesting is recursive, URLs follow the path (`/portfolio/weddings/smith-jones/set-a`), and the public page shows a breadcrumb. Existing flat installs are unchanged. In the admin a collection gains a Sub-galleries section (open, create, reorder), and a gallery's Location control moves it to the top level of any category or inside another gallery — a gallery can never be moved into itself.
 - **A readiness gate in the Portfolio tab.** A pre-launch checklist (structure, presentation, editorial, performance) is summarised in the browse header and the rail, with the detail in a Readiness panel, and the gallery editor shows the same advice in place. Advisory only — it reports, it never blocks publishing.
+
+## 1.6.9 — 2026-10-13
+- **Download the original file for any gallery item, right from admin.** Uploaded files are renamed on disk with a timestamp prefix, so there was no way to pull one back out short of digging through `site-data/uploads` over FTP. Every photo and video in a gallery's item list now has a download button next to Replace that saves the original file under its item title.
+
 ## 1.6.8 — 2026-09-22
 - **Fixed: Delete did nothing on a portfolio gallery, with no explanation.** The server refused to delete your last portfolio gallery, but the admin ignored the refusal entirely — no message, no error, the gallery just stayed put, so Delete looked like a dead button. A delete that the server turns down now tells you why.
 - **You can delete your last portfolio gallery.** The old rule was protecting nothing: the public portfolio page already copes with having no portfolio gallery (it just shows nothing), and you could reach the same state anyway by switching your only portfolio gallery inactive. A gallery you created by accident has to be removable. Deleting the last one now warns that the public portfolio page will be empty until you make another, rather than refusing — and New > Portfolio makes another whenever you want.

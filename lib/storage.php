@@ -218,6 +218,13 @@ function storagePutPart(string $url, $fh, int $offset, int $len): string {
     return $etag;
 }
 
+/** True if an original with this stored name already exists in the bucket. Never throws (a failed check counts as "not there"). */
+function storageObjectExists(string $stored, string $area = 'uploads'): bool {
+    if (!storageRemote()) return false;
+    try { return (bool)storageClient()->exists(storageKey($stored, $area)); }
+    catch (Throwable $e) { error_log('storageObjectExists(' . $stored . ') failed: ' . $e->getMessage()); return false; }
+}
+
 /** Remove a stored file everywhere it might be. Never throws. */
 function storageDelete(string $stored, string $area = 'uploads'): void {
     $path = storageLocalPath($stored, $area);

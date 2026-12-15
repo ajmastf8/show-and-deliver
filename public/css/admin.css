@@ -298,6 +298,13 @@ code, kbd, samp { font-family: inherit; font-size: inherit; }
   margin-bottom: 12px;
 }
 .rail-section-label:not(:first-child) { margin-top: 26px; }
+.rail-section-hint {
+  font-size: 11px;
+  color: var(--text-6);
+  padding: 0 24px;
+  margin: -8px 0 10px;
+}
+.rail-row.recent .rail-name { color: var(--text-3); }
 .rail-row {
   display: flex;
   align-items: center;
@@ -353,6 +360,29 @@ code, kbd, samp { font-family: inherit; font-size: inherit; }
 /* Orange is for what you can act on; a page address is reference. */
 .centre-sub a { color: var(--text-4); }
 .centre-sub a:hover { color: var(--accent); }
+
+/* Tab strip for the Update / Config page. Underlined active tab, quiet
+   inactive ones — the same "what you're on" cue the rail uses. */
+.pfa-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 0 28px;
+  border-bottom: 1px solid var(--border);
+}
+.pfa-tab {
+  appearance: none;
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  padding: 9px 12px;
+  margin-bottom: -1px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--text-4);
+  cursor: pointer;
+}
+.pfa-tab:hover { color: var(--text-2); }
+.pfa-tab.active { color: var(--text); border-bottom-color: var(--accent); }
 
 .pfa-url-row { display: inline-flex; align-items: center; gap: 6px; }
 /* Underlined so it reads as a link regardless of its (deliberately muted)
@@ -834,7 +864,82 @@ code, kbd, samp { font-family: inherit; font-size: inherit; }
 }
 .admin-header-item { background: rgba(255,255,255,.02); }
 .admin-video-item.selected { background: var(--accent-dim); box-shadow: inset 2px 0 0 var(--accent); }
+.admin-video-item.checked, .admin-header-item.selected { background: var(--accent-dim); box-shadow: inset 2px 0 0 var(--accent); }
+
+/* Select mode: rows become toggles. The square mirrors the gallery grid's
+   .gc-check so the two selection surfaces read the same way. */
+.item-check {
+  flex: 0 0 auto;
+  width: 16px; height: 16px;
+  border: 1px solid rgba(255,255,255,.35);
+  border-radius: 2px;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 11px; line-height: 1;
+  color: #fff;
+  background: rgba(0,0,0,.4);
+  cursor: pointer;
+  padding: 0;
+  font-family: inherit;
+  appearance: none;
+}
+.admin-video-item.checked .item-check,
+.admin-header-item.selected .item-check {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.item-list.is-selecting .admin-video-item,
+.item-list.is-selecting .admin-header-item { cursor: pointer; }
+.item-list.is-selecting .admin-video-item .title-input,
+.item-list.is-selecting .admin-header-item .title-input { cursor: pointer; }
 .drag-handle { color: var(--text-6); cursor: grab; font-size: 13px; flex: 0 0 auto; }
+.item-list.is-selecting .drag-handle { visibility: hidden; }
+
+/* The way into select mode: a checkbox in the column the row checkboxes use,
+   with a label and a Done. Sits above the rows, at the top-left of the list. */
+.list-select-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border-row);
+  /* Stay in reach however long the gallery is: pinned to the top of the scroll
+     area rather than sitting at the end of it. */
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: var(--page);
+}
+.list-select-head .head-check { margin-right: 0; }
+.head-check.some { background: var(--accent); border-color: var(--accent); }
+.list-select-label {
+  font-size: 12px;
+  color: var(--text-4);
+  letter-spacing: .02em;
+}
+.list-select-head.on .list-select-label { color: var(--accent); }
+.list-select-tools { margin-left: auto; display: flex; align-items: center; gap: 14px; }
+.list-select-delete {
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--danger);
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+.list-select-delete:hover { filter: brightness(1.15); }
+.list-select-delete[disabled] { color: var(--text-6); cursor: default; filter: none; }
+.list-select-done {
+  font: inherit;
+  font-size: 12px;
+  color: var(--text-4);
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+.list-select-done:hover { color: var(--text); }
 
 /* Thumbnail doubles as the preview trigger */
 .thumb-play {
@@ -1281,6 +1386,27 @@ textarea.setting-input { height: auto; padding: 10px 12px; resize: vertical; }
 .gv-title-row { display: flex; align-items: center; gap: 14px; margin-top: 6px; }
 .gv-title { margin: 0; font-size: 24px; font-weight: 800; letter-spacing: .05em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gv-badge { font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: var(--text-5); flex: 0 0 auto; }
+.gv-badge.drop-badge { color: var(--accent, #DE5614); border: 1px solid currentColor; border-radius: 10px; padding: 1px 8px; letter-spacing: .1em; }
+.d-label-sub { font-weight: 400; text-transform: none; letter-spacing: 0; color: var(--text-5); font-size: 12px; margin-left: 8px; }
+
+/* Drop modal: the invite list. */
+.drop-invites { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.drop-invite-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 12px;
+  border: 1px solid var(--border-strong, #2a2a2a);
+  border-radius: 6px;
+  font-size: 13px;
+  background: var(--menu, #1c1c1c);
+}
+.drop-invite-row .di-email { flex: 1; color: var(--text, #f2f2f2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drop-invite-row .di-name { color: var(--text-4, #8e8e8e); white-space: nowrap; }
+.drop-invite-row .link-btn { font-size: 12px; white-space: nowrap; }
+
+/* "Create drop link" turns into "Drop link" once a drop is on. */
+.gv-add .link-btn.drop-on { color: var(--accent, #DE5614); }
 .gv-actions { margin-left: auto; display: flex; gap: 18px; flex: 0 0 auto; }
 .gv-sub {
   margin-top: 8px; font-size: 13px; color: var(--text-4);
@@ -2260,6 +2386,7 @@ textarea.setting-input { height: auto; padding: 10px 12px; resize: vertical; }
 
   /* Settings */
   .settings-tabs { gap: 20px; overflow-x: auto; white-space: nowrap; }
+  .pfa-tabs { padding: 0 14px; overflow-x: auto; white-space: nowrap; }
   .settings-title-row { flex-wrap: wrap; gap: 10px; }
   .settings-actions { flex-wrap: wrap; }
 

@@ -4,21 +4,20 @@ Self-hosted portfolio and client-proofing site for photographers and
 videographers. Distributed publicly, so keep install-specific branding and
 credentials out of the code — per-site identity comes from Settings > Header.
 
-## Branching and the release freeze
+## Branching and releases
 
-`main` is the production/default branch. The folder-backed portfolio rewrite
-(the 2.x line) lives on its own branch and must not reach `main` until it is
-deliberately released.
+`main` is the production/default branch and carries the folder-backed portfolio
+(the 2.x line). The 1.6.x single-file rewrite is retired; 2.6.0 was the release
+that promoted 2.x to `main`.
 
-- **Do not merge or push to `main`** while `/.release-freeze` exists — a git
-  `pre-push` hook refuses it (`.githooks/pre-push`, enabled via
-  `core.hooksPath`).
-- **Do not propose promoting the rewrite to `main`** unless the owner asks.
-  Treat the freeze as standing; the owner initiates the release.
 - Feature work happens on `agent/<slug>` branches/worktrees and is reconciled
-  periodically. A release is a deliberate act: remove `.release-freeze`, merge
-  the branch to `main`, bump `VERSION` + `CHANGELOG.md`, tag `vX.Y.Z`, publish
-  a GitHub Release.
+  periodically.
+- A release is a deliberate act: bump `VERSION` + `CHANGELOG.md`, merge to
+  `main`, tag `vX.Y.Z` to match `VERSION`, and publish a GitHub Release (installs
+  auto-update from it — see Development below).
+- `.release-freeze` is a marker a pre-push hook uses to block pushes to `main`.
+  It is not present during normal development; add it only to hold `main` while
+  a large rewrite is in flight.
 
 ## Stack
 
@@ -38,8 +37,9 @@ public/
   proofing.html        # Client proofing gallery (token-based access)
   collection.html      # Collection landing page (groups of galleries)
   download.html        # Client delivery download page (/d/{token})
+  drop.html            # Drop page (/drop/{token}) — a gallery visitors can add to
   portfolio.html       # Folder-backed portfolio pages (/portfolio/...)
-  css/                 # Stylesheets (style.css, proofing.css, collection.css, download.css, portfolio.css)
+  css/                 # Stylesheets (style.css, proofing.css, collection.css, download.css, drop.css, portfolio.css)
   vendor/              # Vendored MIT libraries, no build step (PhotoSwipe 5)
   js/
     admin.js           # Admin UI logic
@@ -47,6 +47,7 @@ public/
     proofing.js        # Client proofing page logic
     collection.js      # Collection page logic
     download.js        # Delivery download page logic
+    drop.js            # Drop page logic (unlock, grid, chunked uploader)
     portfolio.js       # Portfolio page logic (routing, tiles, PhotoSwipe)
     layouts.js         # Gallery layouts: justified, masonry, grid, slideshow
     media-stage.js     # Shared video player (controls strip, caption overlay, caption box)
@@ -178,6 +179,28 @@ site-data/             # Runtime data (gitignored)
   picks have their own `visible` flag. **The password gates the page, not the
   files**: `/media/` serves anything in the portfolio folders by direct URL,
   exactly as `/uploads/` does for client galleries.
+- **Drops** let a client gallery be added to by others: one URL (`/drop/{token}`),
+  one shared password, and an **invite list**. The owner invites people by email
+  (the **Create drop link** button in the gallery toolbar opens the modal); each
+  invited address is the credential that person signs in with, and it is what
+  their uploads are credited to (by invite name if one was set, otherwise the
+  address). It is a normal `proofing` gallery in `galleries.json` with a `drop`
+  object beside its own password (`enabled`, `password` hash,
+  `allowPhotos`/`allowVideos`, `maxFileMb`, `dailyCap`, `invites`); items land in
+  `uploads/` through `registerGalleryItem()`, so thumbnails, proxies and CRCs are
+  identical to an admin upload — they just also carry `source: "drop"`, the
+  uploader label and `uploaderEmail`. The public routes (`/api/drop/{token}...`,
+  see `docs/API.md`) mirror the admin chunked-upload trio, with `requireAuth()`
+  swapped for "the session's email is still on the invite list, the drop is
+  enabled and unexpired" and no `target`/`galleryId` — the drop token is the
+  destination, so a visitor can only ever upload into that one drop. Because the
+  unlock is tied to the invite, **removing an invite invalidates that person's
+  session immediately** on its next request. The page is `public/drop.html` +
+  `js/drop.js` (`SD_PAGE=drop`), styled as a client gallery with an upload zone
+  above the grid. **The email is a credential only against the owner's invite
+  list** — never verified — and the password gates the page and adding, not the
+  files. A drop cannot be enabled without a password; the admin never sees the
+  hash, only `hasPassword`.
 - **The home cover** is the home gallery's `hero`: one of its own entries shown
   full-bleed (a video plays muted and looping) with a title and subtitle over
   it, and the gallery below the fold — or, with `only` set, the cover alone with
@@ -305,7 +328,19 @@ sense there.
 
 No build step. Edit files directly. The site runs on cPanel with PHP — no local dev server needed unless testing locally with
 `php -S localhost:8080 tools/dev-router.php`. The router replays `.htaccess`, which
-`php -S` ignores; **keep the two in sync** when changing either.
+`php -S` ignores; **keep the two in sync** when changing either. The public pages
+are one of the things they share: `.htaccess` routes each page to `index.php` with
+`E=SD_PAGE:<name>`, and the router sets `$_SERVER['SD_PAGE']` the same way, so
+both go through `servePublicPage()`.
+
+**Asset versions are automatic — do not hand-edit `?v=`.** The page HTML keeps a
+`?v=0` placeholder, and `servePublicPage()` / `stampAssetVersions()` in `index.php`
+replace it with each CSS/JS file's mtime as the page is served. That means a
+browser always fetches a changed asset, with nothing to remember at release time.
+Editing a `?v=` number by hand does nothing; leave the placeholder alone. This is
+why the pages are served by PHP instead of by the web server directly — serving
+`public/*.html` statically (as it was before 2.5.10) froze the numbers and was the
+cause of a release whose client changes appeared not to work.
 
 Deploy via admin Settings > Update tab. Two auto-detected modes (`deployMode()` in
 `index.php`): git installs fetch + hard-reset from GitHub; zip installs (no `.git`

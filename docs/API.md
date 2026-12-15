@@ -146,11 +146,25 @@ curl -X POST https://your.host/api/admin/uploads/$UPLOAD_ID/finalize \
   -d '{"target":"portfolio","galleryId":"pg_xxx"}'
 ```
 
-- `target: "client"` returns the new item record. `title` is optional.
+- `target: "client"` returns the new item record. `title` is optional — omit it
+  and the server derives one from the uploaded file's name (extension and any
+  timestamp prefix stripped, `_`/`-` turned into spaces: `IMG_4821.jpg` →
+  `IMG 4821`) instead of naming the item "Untitled".
+- `target: "client"` also accepts an optional `replaceId`: the id of an existing
+  item in that gallery whose file should be swapped for this upload. The item
+  keeps its id, title, position and visibility, and gets fresh thumbnail/proxy
+  metadata and delivery CRCs. An unknown id is a `404`. `replaceId` is ignored
+  for `target: "portfolio"`, where the file *is* the identity.
 - `target: "portfolio"` files the upload into the gallery's folder under its own
   name and returns `{ ok, file, photoshelter, gallery }`. Thumbnails and
   proxies are made by the background processor (`POST /api/admin/portfolio/process`).
 - A missing or unknown `target` is a `400`.
+
+For a **small** replacement file (under `post_max_size`), skip the session and
+send it multipart to `POST /api/admin/client/galleries/{gid}/items` with a
+`replaceId` field instead of `title`. (A multipart body is only parsed for
+`POST`, so `PUT …/items/{iid}/replace` cannot carry a file on PHP; the POST
+route is the one that works.)
 
 Abandoned sessions are cleaned up automatically after 24 hours.
 
@@ -250,9 +264,9 @@ DELETE /api/admin/client/galleries/{gid}/selections/{clientId}
 
 ```
 GET    /api/admin/client/galleries/{gid}/items                       # items + stats
-POST   /api/admin/client/galleries/{gid}/items                       # add a file (multipart, field "file")
+POST   /api/admin/client/galleries/{gid}/items                       # add a file (multipart, field "file"); add "replaceId" to swap an item's file
 PUT    /api/admin/client/galleries/{gid}/items/{iid}                 # update title, visible
-PUT    /api/admin/client/galleries/{gid}/items/{iid}/replace         # replace the file (multipart)
+PUT    /api/admin/client/galleries/{gid}/items/{iid}/replace         # legacy; a multipart body never reaches $_FILES on PUT — POST …/items instead
 PUT    /api/admin/client/galleries/{gid}/items/{iid}/poster          # video poster (raw JPEG/PNG, max 10 MB)
 POST   /api/admin/client/galleries/{gid}/items/{iid}/captions        # WebVTT track
 DELETE /api/admin/client/galleries/{gid}/items/{iid}/captions/{lang}
@@ -281,6 +295,9 @@ Returns the created item including `id`, `type` (`photo` or `video`),
 `filename`, and metadata (`width`, `height`, `duration` for videos, plus
 `thumbnail` and `proxy` for photos). For larger files use the chunked
 [Uploads](#uploads) flow with `"target": "client"`.
+
+`title` is optional here too — omit it and the server derives one from the
+uploaded file's name rather than naming the item "Untitled".
 
 ### Poster
 
@@ -326,7 +343,7 @@ credential, and a password (when set) is checked through `unlock`.
 
 ```
 GET  /api/client/galleries/{token}                     # gallery + items + comments
-POST /api/client/galleries/{token}/sync                # import from the FTP watch folder; returns {"version"}
+POST /api/client/galleries/{token}/sync                # report the version marker (+ live flag); imports from the FTP watch folder
 POST /api/client/galleries/{token}/unlock              # {"password": "..."}
 POST /api/client/galleries/{token}/comments
 POST /api/client/galleries/{token}/send-review         # email the comments to you
@@ -346,6 +363,91 @@ GET  /api/client/packages/{token}                      # delivery package metada
 GET  /api/client/packages/{token}/part/{index}         # download a zip
 GET  /api/client/packages/{token}/file/{fileIndex}     # download one original file
 ```
+
+## Drops (a gallery visitors can add to)
+
+A **drop** is a client gallery other people may add to: one URL, one shared
+password, and an **invite list**. The owner invites people by email (from the
+gallery's **Create drop link** button); each invited address is the **credential**
+that person signs in with, and it is also what their uploads are credited to.
+It is a normal `proofing` gallery with a `drop` object beside its own password
+(see the data shapes below); items land in the same `uploads/` store through the
+same pipeline, so thumbnails, proxies and delivery CRCs are identical to an
+admin upload. Page: `/drop/{token}`.
+
+Only an invited address can unlock. Removing an invite takes effect immediately:
+a session signed in with that address stops working on its next request. The
+password does not protect the files themselves (`/uploads/` serves by direct URL,
+as for any gallery), and the email is never verified — it is checked against the
+owner's invite list, nothing more.
+
+```
+GET  /api/drop/{token}                                 # the drop + items, or {"locked": true}
+POST /api/drop/{token}/unlock                          # {"email": "...", "password": "..."}
+GET  /api/drop/{token}/version                         # {"version", "count"} — cheap poll for new arrivals
+
+POST   /api/drop/{token}/uploads                       # start an upload session (chunked, like the admin's)
+PUT    /api/drop/{token}/uploads/{uploadId}/chunk      # Content-Range: bytes X-Y/TOTAL
+POST   /api/drop/{token}/uploads/{uploadId}/finalize   # attach to the drop, credited to the signed-in invite
+DELETE /api/drop/{token}/uploads/{uploadId}            # cancel
+```
+
+The upload trio mirrors `/api/admin/uploads/*` exactly — same chunk cap, same
+`Content-Range` contract — except the drop token *is* the destination, so there
+is no `target`/`galleryId` to smuggle. Limits enforced before a session starts:
+allowed file types (`allowPhotos`/`allowVideos`), a per-file cap (`maxFileMb`,
+default 500), and an optional per-drop daily cap (`dailyCap`). Everything is
+rate limited.
+
+Admin side, a drop is configured through the gallery's own PUT, and its invite
+list is managed by inviting and removing:
+
+```
+PUT  /api/admin/client/galleries/{id}                  # send {"drop": {...}} to configure
+POST /api/admin/client/galleries/{gid}/drop-invite     # {"to", "name", "password", "message"} — invite + email
+POST /api/admin/client/galleries/{gid}/drop-uninvite   # {"email"} — remove an invite
+```
+
+The `drop` object on a gallery is:
+
+```json
+{
+  "enabled": false,
+  "password": "bcrypt hash",
+  "allowPhotos": true,
+  "allowVideos": true,
+  "maxFileMb": 500,
+  "dailyCap": 0,
+  "invites": [{ "email": "a@example.com", "name": "Alice", "createdAt": "ISO8601" }]
+}
+```
+
+A drop cannot be enabled without a password; a `PUT` that tries gets a `400`.
+`clearPassword: true` removes it (and a drop with no password cannot stay
+enabled). `invites` is replace-style when sent. The admin payload never returns
+the hash — it returns `hasPassword`.
+
+### Viewer sort, and knowing a gallery changed
+
+`GET /api/client/galleries/{token}` takes two optional query params, `sort` and
+`dir`, that order the returned items without changing the gallery's saved
+setting — this backs the client page's own sort control. `sort` is one of
+`name`, `added` (date added) or `captured` (EXIF / recorded date, falling back to
+date added); `dir` is `asc` or `desc`. Anything else, or no params, follows the
+gallery's saved `sort`. The gallery block echoes the order actually applied as
+`sortBy` and `sortDir`, so a caller can show which is in effect. The client page
+itself opens on `added`/`desc` (arrival, newest first); that is the page's send,
+not a server default.
+
+`gallery.sortBy`, `gallery.sortDir`, `gallery.live` and `gallery.version` are
+also part of the payload:
+
+- `live` is `true` while the gallery may still take in files — it has an FTP
+  watch folder, or it changed within the last 30 minutes (an admin or API
+  upload). The client page polls this to offer a refresh.
+- `version` is a cheap `<count>-<mtime>` marker. `POST …/sync` returns
+  `{ "version", "live" }`: it imports any FTP arrivals and reports whether the
+  gallery is still live, so a page can stop polling a quiet gallery.
 
 ## Delivery packages
 

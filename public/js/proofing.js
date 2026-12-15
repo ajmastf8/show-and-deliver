@@ -1272,7 +1272,10 @@ document.addEventListener('DOMContentLoaded', () => {
     let finished = 0;
 
     async function saveOne(f) {
-      const resp = await fetch(f.url, { signal: ctrl.signal });
+      // no-store: the page may already have loaded this very link as a plain
+      // <img>/<video> request, and the browser would replay that cached answer
+      // (which carries no CORS headers) and fail this fetch.
+      const resp = await fetch(f.url, { signal: ctrl.signal, cache: 'no-store' });
       if (!resp.ok || !resp.body) throw new Error('HTTP ' + resp.status);
       const parts = safePathParts(f.name);
       if (!parts.length) throw new Error('no usable file name');

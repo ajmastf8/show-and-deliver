@@ -4115,10 +4115,6 @@ function importMediaFile(string $gid, string $srcPath, string $originalName, ?st
 // while it is still growing, and importing it mid-transfer would register a
 // truncated image. Each call is capped so a big drop is worked off over several
 // calls instead of one request that outlives its time limit.
-define('IMPORT_SCAN_MIN_INTERVAL', 10);
-define('IMPORT_SETTLE_SECONDS', 15);
-define('IMPORT_BATCH_MAX_FILES', 12);
-define('IMPORT_BATCH_MAX_SECONDS', 40);
 // How long after its last change a gallery keeps polling for arrivals. An open
 // client page re-polls only while the gallery is "live" (see galleryIsLive()),
 // so an upload through the admin or the API makes the page offer a refresh for

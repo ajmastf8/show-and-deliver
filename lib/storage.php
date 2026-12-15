@@ -12,13 +12,20 @@
  * Bucket settings, in .env: R2_ACCOUNT_ID (or R2_ENDPOINT for MinIO and other
  * S3 hosts), R2_KEY, R2_SECRET, R2_BUCKET, optional R2_REGION (default "auto").
  *
- * Three "areas" live in the bucket, each under its own key prefix and mirroring
- * a folder under site-data/: uploads (originals), thumbnails and proxies. Every
+ * Several installs may share one bucket: give each its own R2_PREFIX (for
+ * example "studio-b") and every key it reads, writes, lists or deletes sits
+ * under "studio-b/". Empty means the bucket root. Records store bare filenames,
+ * so changing the prefix of an install that already has files in the bucket
+ * means moving those objects too. An ownership marker stops two installs from
+ * using the same prefix by mistake.
+ *
+ * The "areas" in the bucket each have their own folder, mirroring one under
+ * site-data/: uploads (originals), thumbnails, proxies and portfolio. Every
  * function takes the stored filename plus an area (default uploads). Generators
  * still write to local disk first; storageOffload() then moves the finished file
  * to the bucket.
  *
- * Reads SITE_DATA, UPLOADS_DIR and env() from index.php.
+ * Reads SITE_DATA, DATA_DIR, UPLOADS_DIR and env() from index.php.
  */
 
 require_once __DIR__ . '/s3.php';
@@ -36,7 +43,55 @@ function storageMode(): string {
 /** True when the bucket settings are all present. */
 function storageConfigured(): bool {
     $endpoint = env('R2_ENDPOINT') ?: (env('R2_ACCOUNT_ID') ? 'x' : '');
-    return $endpoint !== '' && env('R2_KEY') !== '' && env('R2_SECRET') !== '' && env('R2_BUCKET') !== '';
+    return $endpoint !== '' && env('R2_KEY') !== '' && env('R2_SECRET') !== '' && env('R2_BUCKET') !== ''
+        && storagePrefix() !== null;
+}
+
+/**
+ * This install's folder in the bucket: "" (the root) or "name/". Null when
+ * R2_PREFIX is unusable, which leaves storage off rather than writing into
+ * somewhere unintended. A prefix may not start with an area name, or one
+ * install would sit inside another's files.
+ */
+function storagePrefix(): ?string {
+    $raw = trim(trim((string)env('R2_PREFIX', '')), '/');
+    if ($raw === '') return '';
+    $parts = explode('/', $raw);
+    foreach ($parts as $p) {
+        if (!preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]*$/', $p)) return null;
+    }
+    if (in_array($parts[0], array_merge(STORAGE_AREAS, ['imports']), true)) return null;
+    return $raw . '/';
+}
+
+/**
+ * True when this install owns its prefix, claiming it on first use. The id
+ * lives in site-data/data/, so it travels with the install when it is moved.
+ * Throws if the bucket cannot be asked.
+ */
+function storageOwnsPrefix(): bool {
+    static $owns = null;
+    if ($owns !== null) return $owns;
+    $idFile = DATA_DIR . '/storage-id';
+    $id = trim((string)@file_get_contents($idFile));
+    if ($id === '') {
+        // 'x' so that concurrent first uploads agree on one id.
+        $fh = @fopen($idFile, 'x');
+        if ($fh) { fwrite($fh, bin2hex(random_bytes(16))); fclose($fh); }
+        $id = trim((string)@file_get_contents($idFile));
+        if ($id === '') throw new S3Exception("Cannot write $idFile");
+    }
+    $c = storageClient();
+    $key = storagePrefix() . STORAGE_OWNER_MARKER;
+    if (!$c->head($key)) $c->put($key, $id, 'text/plain');
+    $tmp = tempnam(sys_get_temp_dir(), 'sdo');
+    try {
+        $c->download($key, $tmp);
+        $owner = trim((string)file_get_contents($tmp));
+    } finally {
+        @unlink($tmp);
+    }
+    return $owns = hash_equals($owner, $id);
 }
 
 /** Remote storage is on and usable. A bad config falls back to local rather than breaking uploads. */
@@ -57,6 +112,7 @@ function storageClient(): S3Client {
 // folder path: renaming or moving a gallery in the folder tree then needs no
 // change in the bucket. Their folder keeps a zero-byte placeholder of the file.
 const STORAGE_AREAS = ['uploads', 'thumbnails', 'proxies', 'portfolio'];
+const STORAGE_OWNER_MARKER = '.sd-owner';
 
 function storageArea(string $area): string {
     if (!in_array($area, STORAGE_AREAS, true)) throw new InvalidArgumentException("Unknown storage area: $area");
@@ -64,7 +120,7 @@ function storageArea(string $area): string {
 }
 
 function storageKey(string $stored, string $area = 'uploads'): string {
-    return storageArea($area) . '/' . basename($stored);
+    return storagePrefix() . storageArea($area) . '/' . basename($stored);
 }
 
 function storageLocalPath(string $stored, string $area = 'uploads'): string {
@@ -137,6 +193,9 @@ function storageOffloadFile(string $path, string $stored, string $area, string $
     $size = (int)filesize($path);
     if ($size === 0) return false;
     try {
+        if (!storageOwnsPrefix()) {
+            throw new S3Exception('Another install already uses this bucket prefix; set a different R2_PREFIX');
+        }
         $c = storageClient();
         $key = storageKey($stored, $area);
         if ($size <= S3Client::putFileLimit()) {
@@ -366,7 +425,7 @@ function storageOffloadDerivatives(?string $thumb, ?string $proxy): void {
 // ---------------------------------------------------------------------------
 
 function storageInboxKey(string $folder, string $name = ''): string {
-    return 'imports/' . $folder . '/' . $name;
+    return storagePrefix() . 'imports/' . $folder . '/' . $name;
 }
 
 /** Make the folder exist for S3-backed file servers that show prefixes as directories. */

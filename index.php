@@ -2030,7 +2030,7 @@ migrateIfNeeded();
 
 function storageCliGuard() {
     if (!storageRemote()) {
-        fwrite(STDERR, "Set STORAGE=r2 and R2_ACCOUNT_ID (or R2_ENDPOINT), R2_KEY, R2_SECRET and R2_BUCKET in .env first.\n");
+        fwrite(STDERR, "Set STORAGE=r2 and R2_ACCOUNT_ID (or R2_ENDPOINT), R2_KEY, R2_SECRET and R2_BUCKET in .env first; check R2_PREFIX if you set one.\n");
         exit(1);
     }
 }
@@ -2137,6 +2137,8 @@ function storageMigrate(bool $dry) {
     if ($failed) { echo "$failed failure(s): see above; run again after fixing the cause.\n"; exit(1); }
 }
 
+// Only this install's own media folders are looked at, never the import inbox
+// and never another install's prefix.
 // Bucket keys that nothing refers to: leftovers from a file removed over FTP,
 // from a failed purge, or from a crash mid-upload. Objects younger than an hour
 // are never reported, so an upload in flight is not mistaken for a stray.
@@ -2176,7 +2178,15 @@ function storageOrphans(bool $delete) {
     $minAge = getenv('STORAGE_ORPHAN_MIN_AGE');
     $cutoff = time() - ($minAge === false ? 3600 : max(0, (int)$minAge));
     $n = 0; $bytes = 0;
-    foreach (storageClient()->listObjects('') as $o) {
+    if ($delete && !storageOwnsPrefix()) {
+        fwrite(STDERR, "Another install uses this bucket prefix, so nothing was deleted. Set a different R2_PREFIX.\n");
+        exit(1);
+    }
+    $objects = [];
+    foreach (STORAGE_AREAS as $area) {
+        foreach (storageClient()->listObjects(storagePrefix() . "$area/") as $o) $objects[] = $o;
+    }
+    foreach ($objects as $o) {
         if (isset($refs[$o['key']]) || $o['modified'] > $cutoff) continue;
         $n++; $bytes += $o['size'];
         echo ($delete ? 'deleting ' : '') . $o['key'] . '  ' . storageHuman($o['size']) . "\n";

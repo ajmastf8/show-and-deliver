@@ -226,6 +226,19 @@ if (in_array($_SERVER['REQUEST_METHOD'] ?? '', ['GET', 'HEAD'], true)
             $remote = is_array($sidecar) ? ($sidecar['items'][$file]['remote'] ?? null) : null;
             if (is_string($remote) && $remote !== '') $storageUrl = storageUrl($remote, null, 'portfolio');
         }
+        // Not in the bucket. nginx cannot tell an empty placeholder from a real
+        // file, so with MEDIA_ACCEL_PREFIX set it sends every /media/ request here;
+        // a real file still on disk (not offloaded yet, or never offloaded) is
+        // handed back to nginx's internal location, which serves it with ranges
+        // and sendfile. Unset (Apache, LiteSpeed, php -S), this does nothing.
+        $accel = rtrim((string)env('MEDIA_ACCEL_PREFIX', ''), '/');
+        if ($storageUrl === null && $ok && $accel !== '') {
+            $localPath = PORTFOLIO_DIR . '/' . $storageName;
+            if (is_file($localPath) && filesize($localPath) > 0) {
+                header('X-Accel-Redirect: ' . $accel . '/' . implode('/', array_map('rawurlencode', explode('/', $storageName))));
+                exit;
+            }
+        }
     } elseif (strpos($storageName, '/') === false && $storageName[0] !== '.') {
         $storageUrl = storageUrl($storageName, null, $storageHit[1]);
     }

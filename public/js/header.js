@@ -136,8 +136,13 @@
       const alt = esc(logo.alt || '');
       const style = `height:${logoHeight}px;`;
       const imgs = [];
-      if (logo.src) imgs.push(`<img src="${esc(logo.src)}" alt="${alt}" class="logo-img${both ? ' logo-img-light' : ''}" style="${style}">`);
-      if (logo.srcDark) imgs.push(`<img src="${esc(logo.srcDark)}" alt="${alt}" class="logo-img${both ? ' logo-img-dark' : ''}" style="${style}">`);
+      // width/height reserve the logo's box before the file arrives, so the
+      // header (and the page under it) doesn't shift. Both are scaled to the
+      // displayed height; the server supplies the natural size when it can.
+      const dims = (w, h) => (w > 0 && h > 0)
+        ? ` width="${Math.round(w * logoHeight / h)}" height="${logoHeight}"` : '';
+      if (logo.src) imgs.push(`<img src="${esc(logo.src)}" alt="${alt}" class="logo-img${both ? ' logo-img-light' : ''}"${dims(logo.width, logo.naturalHeight)} style="${style}">`);
+      if (logo.srcDark) imgs.push(`<img src="${esc(logo.srcDark)}" alt="${alt}" class="logo-img${both ? ' logo-img-dark' : ''}"${dims(logo.widthDark, logo.naturalHeightDark)} style="${style}">`);
       brandHtml = `<a href="${esc(logoLink)}" class="logo">${imgs.join('')}</a>`;
     } else if (logo.text) {
       brandHtml = `<a href="${esc(logoLink)}" class="logo logo-text">${esc(logo.text)}</a>`;

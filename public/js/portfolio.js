@@ -361,6 +361,9 @@ function renderGalleryBody(container, gallery, layoutName) {
     const index = media.indexOf(item);
     const node = el('button', 'pf-tile');
     node.type = 'button';
+    // A tile holds only an image (alt text can be empty), so name the button
+    // for screen readers: the picture's title, else a generic label.
+    node.setAttribute('aria-label', item.title || item.description || (item.type === 'video' ? 'Play video' : 'Open image'));
     const hiRes = item.type === 'video' ? item.poster : item.proxy;
     const displaySrc = (immersive && hiRes) || item.thumb;
     if (displaySrc) {
@@ -383,6 +386,12 @@ function renderGalleryBody(container, gallery, layoutName) {
       const wm = el('img', `pf-watermark pf-wm-${gallery.watermark.position || 'br'}`);
       wm.src = gallery.watermark.src;
       wm.alt = '';
+      // The stamp's natural size lets the browser reserve its box (CSS keeps
+      // height:auto), so it doesn't shift the tile when the file arrives.
+      if (gallery.watermark.width > 0 && gallery.watermark.height > 0) {
+        wm.width = gallery.watermark.width;
+        wm.height = gallery.watermark.height;
+      }
       if (gallery.watermark.scale) wm.style.width = gallery.watermark.scale + '%';
       if (gallery.watermark.opacity != null) wm.style.opacity = gallery.watermark.opacity / 100;
       node.appendChild(wm);

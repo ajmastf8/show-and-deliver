@@ -8360,12 +8360,17 @@ function portfolioWatermarkFor($cat, $gal) {
     $galOpt = $gal['sidecar']['options']['watermark'] ?? 'inherit';
     $catOpt = $cat['sidecar']['watermark'] ?? 'inherit';
     if ($galOpt === 'off' || $catOpt === 'off') return null;
-    return [
+    $out = [
         'src' => $wm['src'],
         'position' => $wm['position'],
         'scale' => $wm['scale'] ?? 18,
         'opacity' => $wm['opacity'] ?? 85,
     ];
+    // Natural size, so the stamp's box is reserved before it loads.
+    $wmPath = SITE_DATA . (string)parse_url($wm['src'], PHP_URL_PATH);
+    $dim = is_file($wmPath) ? @getimagesize($wmPath) : false;
+    if ($dim && $dim[0] > 0 && $dim[1] > 0) { $out['width'] = (int)$dim[0]; $out['height'] = (int)$dim[1]; }
+    return $out;
 }
 
 // Public categories, each with its public galleries; empty ones are left out.
@@ -10337,6 +10342,13 @@ function versionLogoUrls(array $config) {
         // Drop any existing query, then add the version.
         $base = strtok($url, '?');
         $config['logo'][$key] = $base . '?v=' . $mtime;
+        // Natural size, so the page can reserve the logo's box before it loads
+        // (width/height attributes keep the header from shifting the layout).
+        $dim = @getimagesize($path);
+        if ($dim && $dim[0] > 0 && $dim[1] > 0) {
+            $config['logo'][$key === 'src' ? 'width' : 'widthDark'] = (int)$dim[0];
+            $config['logo'][$key === 'src' ? 'naturalHeight' : 'naturalHeightDark'] = (int)$dim[1];
+        }
     }
     return $config;
 }

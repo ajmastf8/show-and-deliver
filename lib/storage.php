@@ -95,14 +95,18 @@ function storageMime(string $name): string {
  * Presigned GET for an original that lives in the bucket; null when storage is
  * local. $downloadName makes the browser save it under that name.
  */
-function storageUrl(string $stored, ?string $downloadName = null, string $area = 'uploads'): ?string {
+function storageUrl(string $stored, ?string $downloadName = null, string $area = 'uploads', ?string $cacheControl = null): ?string {
     if (!storageRemote()) return null;
     $key = storageKey($stored, $area);
     $c = storageClient();
     if ($downloadName !== null && $downloadName !== '') {
         return $c->presignDownload($key, storageUrlTtl(), $downloadName, true);
     }
-    return $c->presignWindowed('GET', $key, storageUrlTtl(), STORAGE_URL_WINDOW);
+    // response-cache-control makes the bucket send that Cache-Control with the
+    // bytes (it is signed, so it cannot be changed by the visitor). Without it
+    // the bucket sends none and the browser re-downloads on every visit.
+    $query = $cacheControl !== null && $cacheControl !== '' ? ['response-cache-control' => $cacheControl] : [];
+    return $c->presignWindowed('GET', $key, storageUrlTtl(), STORAGE_URL_WINDOW, $query);
 }
 
 /** Seconds until the current signing window rolls over; how long a redirect may be cached. */

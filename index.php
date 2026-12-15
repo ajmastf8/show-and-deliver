@@ -240,7 +240,12 @@ if (in_array($_SERVER['REQUEST_METHOD'] ?? '', ['GET', 'HEAD'], true)
             }
         }
     } elseif (strpos($storageName, '/') === false && $storageName[0] !== '.') {
-        $storageUrl = storageUrl($storageName, null, $storageHit[1]);
+        // Thumbnails and proxies are named by a unique id and never rewritten in
+        // place, so the browser may keep the bytes for as long as the signed URL
+        // (stable within one window) stays the same.
+        $imageCache = in_array($storageHit[1], ['thumbnails', 'proxies'], true)
+            ? 'private, max-age=' . STORAGE_URL_WINDOW : null;
+        $storageUrl = storageUrl($storageName, null, $storageHit[1], $imageCache);
     }
     if ($storageUrl === null) {
         http_response_code(404);

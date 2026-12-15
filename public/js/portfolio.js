@@ -414,11 +414,29 @@ function renderGalleryBody(container, gallery, layoutName) {
   const observer = new ResizeObserver(() => instances.forEach(i => i.relayout()));
   observer.observe(container);
 
-  return () => {
+  const cleanup = () => {
     observer.disconnect();
     instances.forEach(i => { try { i.destroy && i.destroy(); } catch (_) {} });
     if (lightbox) { try { lightbox.destroy(); } catch (_) {} }
   };
+  // Opens the one-up viewer at the picture nearest the top of the screen, so
+  // the full-screen button works the same from every layout. Returns false when
+  // this layout has no lightbox (the slideshow already is one-up).
+  cleanup.openOneUp = onClose => {
+    if (!lightbox || !media.length) return false;
+    let start = 0;
+    let best = Infinity;
+    tiles.forEach((node, index) => {
+      const r = node.getBoundingClientRect();
+      if (r.bottom <= 0) return;                  // scrolled past
+      const d = Math.abs(r.top) + Math.abs(r.left) * 0.001;
+      if (d < best) { best = d; start = index; }
+    });
+    if (onClose) lightbox.on('close', onClose);
+    lightbox.loadAndOpen(start);
+    return true;
+  };
+  return cleanup;
 }
 
 function renderGallery(gallery, opts = {}) {
@@ -466,14 +484,27 @@ function renderGallery(gallery, opts = {}) {
 
   const body = el('div', 'pf-gallery-body');
   const hasPictures = gallery.items.some(i => i.type !== 'header');
-  // Beside the grid button, this one goes to real browser full screen.
+  // Beside the grid button, this one goes to real browser full screen, showing
+  // the one-up viewer in every layout (never the grid itself, which only looks
+  // like a stretched page of thumbnails at full screen).
   const toggleFullscreen = () => {
-    if (document.fullscreenElement) {
-      (document.exitFullscreen || document.webkitExitFullscreen || (() => {})).call(document);
+    const exit = document.exitFullscreen || document.webkitExitFullscreen || (() => {});
+    if (document.fullscreenElement || document.webkitFullscreenElement) {
+      exit.call(document);
       return;
     }
-    const req = body.requestFullscreen || body.webkitRequestFullscreen || body.msRequestFullscreen;
-    if (req) req.call(body);
+    const page = document.documentElement;
+    const req = page.requestFullscreen || page.webkitRequestFullscreen || page.msRequestFullscreen;
+    const opened = cleanup && cleanup.openOneUp && cleanup.openOneUp(() => {
+      if (document.fullscreenElement || document.webkitFullscreenElement) exit.call(document);
+    });
+    if (opened === false) {
+      // Slideshow: it already is the one-up view, so just fill the screen.
+      const b = body.requestFullscreen || body.webkitRequestFullscreen || body.msRequestFullscreen;
+      if (b) b.call(body);
+      return;
+    }
+    if (req) { try { const r = req.call(page); if (r && r.catch) r.catch(() => {}); } catch (_) {} }
   };
   const toggle = hasPictures
     ? buildViewToggle(() => { grid = !grid; paint(true); }, toggleFullscreen)

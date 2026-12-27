@@ -3,7 +3,7 @@
  * Show & Deliver release upload endpoint.
  *
  * Put this file in the directory that serves the update artifacts, e.g.
- *   https://hashmy.ajmast.com/port-update/upload.php
+ *   https://update.ajmast.com/port-update/upload.php
  *
  * It writes uploaded files into its own directory. Set the shared secret with
  * `php mkkey.php` (which writes a sibling `key.php`), or by hand in ONE of:
@@ -12,13 +12,13 @@
  *   - a sibling `update-key.txt` (only safe if the dir is not web-served).
  *
  * Upload a release zip:
- *   curl -fsS -X POST "https://hashmy.ajmast.com/port-update/upload.php?name=show-and-deliver-v2.5.1-20261026-0842.zip" \
+ *   curl -fsS -X POST "https://update.ajmast.com/port-update/upload.php?name=show-and-deliver-v2.5.1-20261026-0842.zip" \
  *     -H "X-Update-Key: $UPDATE_UPLOAD_KEY" \
  *     -H "Content-Type: application/octet-stream" \
  *     --data-binary @builds/show-and-deliver-v2.5.1-20261026-0842.zip
  *
  * Upload the manifest (overwrites the existing manifest.json):
- *   curl -fsS -X POST "https://hashmy.ajmast.com/port-update/upload.php?name=manifest.json" \
+ *   curl -fsS -X POST "https://update.ajmast.com/port-update/upload.php?name=manifest.json" \
  *     -H "X-Update-Key: $UPDATE_UPLOAD_KEY" \
  *     -H "Content-Type: application/json" \
  *     --data-binary @builds/manifest.json

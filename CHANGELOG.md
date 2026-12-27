@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.9.1 — 2026-12-27
+
+- **Fixed: an open portfolio gallery said "undefined of undefined items live".** The header now shows the real count,
+  and the "No description yet" and "No cover chosen" hints appear in the open gallery again.
+
 ## 2.9.0 — 2026-12-27
 
 - **The admin looks and feels like a Mac app.** A translucent toolbar and sidebar, segmented controls, rounded

@@ -15,7 +15,7 @@
 #   UPDATE_UPLOAD_KEY  the shared secret. If unset, read from
 #                      $BUILDS_DIR/update-key.txt or ~/.show-and-deliver-update-key
 #   BUILDS_DIR         default <repo>/builds (gitignored)
-#   UPDATE_UPLOAD_URL  default https://hashmy.ajmast.com/port-update/upload.php
+#   UPDATE_UPLOAD_URL  default https://update.ajmast.com/port-update/upload.php
 #
 set -euo pipefail
 
@@ -30,7 +30,7 @@ note() { printf '==> %s\n' "$*" >&2; }
 
 command -v curl >/dev/null 2>&1 || die "curl is required"
 
-ENDPOINT="${UPDATE_UPLOAD_URL:-https://hashmy.ajmast.com/port-update/upload.php}"
+ENDPOINT="${UPDATE_UPLOAD_URL:-https://update.ajmast.com/port-update/upload.php}"
 
 # ---- key ----
 KEY="${UPDATE_UPLOAD_KEY:-}"

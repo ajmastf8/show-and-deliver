@@ -4,10 +4,18 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Show &amp; Deliver — Admin</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Open+Sans:ital,wght@0,400;0,600;0,700;0,800;1,400&display=swap" rel="stylesheet">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    // Paint the saved (or system) theme before the first frame so there is no flash.
+    (function () {
+      var t = null;
+      try { t = localStorage.getItem('admin2:theme'); } catch (e) {}
+      if (!t) t = window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+      document.documentElement.dataset.theme = t === 'light' ? 'light' : 'dark';
+    })();
+  </script>
   <link rel="stylesheet" href="/css/admin.css?v=0">
+  <link rel="stylesheet" href="/css/admin-mac.css?v=0">
 </head>
 <body>
 
@@ -421,6 +429,13 @@
     <div class="modal-inner" style="max-width:420px;">
       <h3 id="confirm-title">Confirm</h3>
       <p class="sub" id="confirm-message"></p>
+      <div class="slide-confirm" id="confirm-slide" hidden>
+        <div class="sc-track" id="confirm-track" role="slider" tabindex="0" aria-label="Slide to confirm" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <span class="sc-fill"></span>
+          <span class="sc-label" id="confirm-slide-label">Slide to delete</span>
+          <span class="sc-knob" id="confirm-knob" aria-hidden="true"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5L10.5 8 6 12.5"/></svg></span>
+        </div>
+      </div>
       <div class="modal-actions"><div></div><div class="right">
         <button id="confirm-cancel" class="btn-ghost">Cancel</button>
         <button id="confirm-ok" class="btn-primary">Confirm</button>

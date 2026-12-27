@@ -11,6 +11,22 @@
   const S = () => window.SDAdmin;
   const esc = (s) => window.SDAdmin.escapeHtml(String(s ?? ''));
 
+  // Labeled row actions (same look as the client-gallery rows in admin.js).
+  const IC = {
+    edit: '<path d="M10.8 2.8l2.4 2.4-7.4 7.4-3 .6.6-3z"/><path d="M9.6 4l2.4 2.4"/>',
+    info: '<circle cx="8" cy="8" r="5.8"/><path d="M8 7.4v3.4M8 5.3v.1"/>',
+    star: '<path d="M8 2.2l1.7 3.6 3.9.5-2.9 2.7.8 3.9L8 10.9l-3.5 2 .8-3.9L2.4 6.3l3.9-.5z"/>',
+    tile: '<rect x="2.5" y="2.5" width="5" height="5" rx="1"/><rect x="8.5" y="2.5" width="5" height="11" rx="1"/><rect x="2.5" y="8.5" width="5" height="5" rx="1"/>',
+    poster: '<rect x="2" y="3" width="12" height="10" rx="1.6"/><circle cx="5.8" cy="6.6" r="1.1"/><path d="M2.5 12l3.6-3.4 2.6 2.4 2-1.8 3.3 2.8"/>',
+    captions: '<rect x="2" y="3.5" width="12" height="9" rx="2"/><path d="M6.6 7.2a1.5 1.5 0 100 1.6M11 7.2a1.5 1.5 0 100 1.6"/>',
+    eye: '<path d="M1.8 8S4 3.8 8 3.8 14.2 8 14.2 8 12 12.2 8 12.2 1.8 8 1.8 8z"/><circle cx="8" cy="8" r="1.9"/>',
+    eyeoff: '<path d="M2.4 2.4l11.2 11.2M6.4 4.2A6.3 6.3 0 018 3.8c4 0 6.2 4.2 6.2 4.2a10 10 0 01-1.8 2.3M4 5.6A10 10 0 001.8 8S4 12.2 8 12.2c.9 0 1.7-.2 2.4-.5"/>',
+    trash: '<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.5 8.5h6l.5-8.5"/>',
+    plus: '<path d="M8 3v10M3 8h10"/>',
+  };
+  const ic = (n) => `<svg class="ri" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${IC[n] || ''}</svg>`;
+  const ibtn = (icon, label, attrs, cls) => `<button class="ibtn ${cls || ''}" ${attrs}>${ic(icon)}${label ? `<span class="lbl">${label}</span>` : ''}</button>`;
+
   const state = {
     tree: null,
     categoryId: null,   // rail selection; null means every category
@@ -585,7 +601,7 @@
           : `<div class="pfa-empty">
                <p>No galleries here yet.</p>
                <p class="pfa-hint">Create one, or drop a folder of photos into
-                 <code>site-data/portfolio/${esc(cat ? cat.folder : '&lt;Category&gt;')}/</code> over FTP — it shows up on its own.</p>
+                 <code>site-data/portfolio/${cat ? esc(cat.folder) : '&lt;Category&gt;'}/</code> over FTP — it shows up on its own.</p>
              </div>`}
         <div class="pfa-drop ${galleries.length ? 'compact' : ''}" id="pfa-browse-drop">
           <p>Drag folders here — each one becomes a gallery${cat ? '' : ', or a collection'}. A folder holding only
@@ -1215,14 +1231,14 @@
             <span class="pfa-flags">${flags}</span>
           </div>
           <div class="pfa-item-row-actions">
-            <button class="btn-icon" data-act="${item.ref ? 'ref-edit' : 'edit'}" data-file="${esc(item.file)}" title="Edit title, caption, file name">✎</button>
-            ${item.ref ? '' : `<button class="btn-icon" data-act="details" data-file="${esc(item.file)}" title="Details">ℹ</button>`}
-            <button class="btn-icon ${g.cover === item.file ? 'has-description' : ''}" data-act="cover" data-file="${esc(item.file)}" title="Set as gallery cover">★</button>
-            ${g.layout === 'featured' ? `<button class="btn-icon" data-act="tile" data-file="${esc(item.file)}" title="Tile size: ${esc(TILE_SIZES.find(s => s[0] === (item.tile || 'normal'))[1])}">▦</button>` : ''}
-            ${item.type === 'video' && !item.ref ? `<button class="btn-icon" data-act="poster" data-file="${esc(item.file)}" title="Choose poster frame">↻</button>` : ''}
-            ${item.type === 'video' && !item.ref ? `<button class="btn-icon cc-btn${item.captions.length ? ' has-captions' : ''}" data-act="captions" data-file="${esc(item.file)}" title="Captions${item.captions.length ? ` (${item.captions.length})` : ''}">CC</button>` : ''}
-            <button class="btn-icon ${item.visible ? '' : 'hidden-video'}" data-act="${item.ref ? 'ref-visible' : 'visible'}" data-file="${esc(item.file)}" title="${item.visible ? 'Hide from visitors' : 'Show to visitors'}">${item.visible ? '◉' : '○'}</button>
-            <button class="btn-icon delete-btn" data-act="${item.ref ? 'ref-remove' : 'delete'}" data-file="${esc(item.file)}" title="${item.ref ? 'Remove from this gallery' : 'Delete'}">×</button>
+            ${ibtn('edit', 'Edit', `data-act="${item.ref ? 'ref-edit' : 'edit'}" data-file="${esc(item.file)}" title="Edit title, caption, file name"`)}
+            ${item.ref ? '' : ibtn('info', 'Details', `data-act="details" data-file="${esc(item.file)}" title="Details"`)}
+            ${ibtn('star', 'Cover', `data-act="cover" data-file="${esc(item.file)}" title="Set as gallery cover"`, g.cover === item.file ? 'is-cover' : '')}
+            ${g.layout === 'featured' ? ibtn('tile', esc(TILE_SIZES.find(s => s[0] === (item.tile || 'normal'))[1]), `data-act="tile" data-file="${esc(item.file)}" title="Tile size"`) : ''}
+            ${item.type === 'video' && !item.ref ? ibtn('poster', 'Poster', `data-act="poster" data-file="${esc(item.file)}" title="Choose poster frame"`) : ''}
+            ${item.type === 'video' && !item.ref ? ibtn('captions', item.captions.length ? `Captions · ${item.captions.length}` : 'Captions', `data-act="captions" data-file="${esc(item.file)}" title="Subtitle tracks"`, item.captions.length ? 'has-captions' : '') : ''}
+            <button class="ibtn toggle-vis ${item.visible ? '' : 'hidden-video'}" data-act="${item.ref ? 'ref-visible' : 'visible'}" data-file="${esc(item.file)}" title="${item.visible ? 'Visible to visitors — click to hide' : 'Hidden from visitors — click to show'}">${ic(item.visible ? 'eye' : 'eyeoff')}<span class="lbl">${item.visible ? 'Visible' : 'Hidden'}</span></button>
+            ${ibtn('trash', item.ref ? 'Remove' : '', `data-act="${item.ref ? 'ref-remove' : 'delete'}" data-file="${esc(item.file)}" title="${item.ref ? 'Remove from this gallery' : 'Delete'}"`, 'delete-btn' + (item.ref ? '' : ' icon-only'))}
           </div>
         </figure>`;
     }
@@ -1588,7 +1604,7 @@
       <input type="text" class="setting-input child-url" value="${esc(url || '')}" placeholder="URL" style="flex:1;">
       <input type="text" class="setting-input nav-pick-page" list="pfa-nav-pages-datalist" placeholder="Pick a page…" style="width:130px;" autocomplete="off">
       <input type="text" class="setting-input nav-pick-gallery" list="pfa-nav-galleries-datalist" placeholder="Pick a gallery…" style="width:140px;" autocomplete="off">
-      <button type="button" class="btn-icon child-delete">×</button>`;
+      <button type="button" class="ibtn icon-only btn-icon child-delete" title="Remove">${ic('trash')}</button>`;
   }
 
   function navLinkItemHtml(label, url, external) {
@@ -1599,7 +1615,7 @@
       <input type="text" class="setting-input nav-pick-page" list="pfa-nav-pages-datalist" placeholder="Pick a page…" style="width:130px;" autocomplete="off">
       <input type="text" class="setting-input nav-pick-gallery" list="pfa-nav-galleries-datalist" placeholder="Pick a gallery…" style="width:140px;" autocomplete="off">
       <label class="toggle-label" style="font-size:12px;white-space:nowrap;"><input type="checkbox" class="nav-external" ${external ? 'checked' : ''}> New tab</label>
-      <button type="button" class="btn-icon nav-delete">×</button>`;
+      <button type="button" class="ibtn icon-only btn-icon nav-delete" title="Remove">${ic('trash')}</button>`;
   }
 
   // A collection nav item isn't typed in by hand — it's bound to one of the
@@ -1620,7 +1636,7 @@
         ${options}
       </select>
       <span class="setting-hint" style="white-space:nowrap;">Auto-filled with its public galleries</span>
-      <button type="button" class="btn-icon nav-delete">×</button>`;
+      <button type="button" class="ibtn icon-only btn-icon nav-delete" title="Remove">${ic('trash')}</button>`;
   }
 
   function navItemsHtml(nav) {
@@ -1638,8 +1654,8 @@
             <span class="drag-handle">≡</span>
             <input type="text" class="setting-input nav-label" value="${esc(item.label || '')}" placeholder="Dropdown label" style="width:150px;">
             <span class="setting-hint" style="flex:1;">Dropdown menu</span>
-            <button type="button" class="btn-icon nav-add-child">+</button>
-            <button type="button" class="btn-icon nav-delete">×</button>
+            <button type="button" class="ibtn btn-icon nav-add-child" title="Add a sub-item">${ic('plus')}<span class="lbl">Sub-item</span></button>
+            <button type="button" class="ibtn icon-only btn-icon nav-delete" title="Remove">${ic('trash')}</button>
           </div>
           <div class="header-nav-children">${children}</div>
         </div>`;

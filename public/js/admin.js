@@ -651,13 +651,13 @@ document.addEventListener('DOMContentLoaded', () => {
   // Centre (header + table/grid + bulk bar)
   // ==========================================================================
   function centreTitle() {
-    if (state.rail === 'all') return 'EVERYTHING';
-    if (state.rail === 'portfolio') return 'ALL PORTFOLIO';
-    if (state.rail === 'client') return 'ALL CLIENT GALLERIES';
-    if (state.rail === 'ungrouped') return 'UNGROUPED';
-    if (state.rail === 'archive') return 'ARCHIVE';
+    if (state.rail === 'all') return 'Everything';
+    if (state.rail === 'portfolio') return 'All Portfolio';
+    if (state.rail === 'client') return 'All Client Galleries';
+    if (state.rail === 'ungrouped') return 'Ungrouped';
+    if (state.rail === 'archive') return 'Archive';
     const c = state.collections.find(x => x.id === state.rail);
-    return c ? c.name.toUpperCase() : 'GALLERIES';
+    return c ? c.name : 'Galleries';
   }
   function currentRailCollection() {
     if (RAIL_SCOPES.includes(state.rail)) return null;
@@ -1293,7 +1293,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Header
     let parentLine;
-    if (col) parentLine = `<span class="drawer-parent" data-open-col="${escapeHtml(col.id)}">${escapeHtml(col.name.toUpperCase())}</span>`;
+    if (col) parentLine = `<span class="drawer-parent" data-open-col="${escapeHtml(col.id)}">${escapeHtml(col.name)}</span>`;
     else if (isProofing) parentLine = `<span class="drawer-parent ungrouped">UNGROUPED <span class="add-to-col" data-add-to-col>Add to collection…</span></span>`;
     else parentLine = `<span class="drawer-parent ungrouped">PORTFOLIO</span>`;
 
@@ -1733,6 +1733,27 @@ document.addEventListener('DOMContentLoaded', () => {
     renderContentItems(contentItems, stats);
   }
 
+  // Labeled item-row actions. The class names stay (cover-btn, replace-btn,
+  // cc-btn, thumb-btn, toggle-vis, delete-btn) because the click handler keys on them.
+  const ROW_ICONS = {
+    star: '<path d="M8 2.2l1.7 3.6 3.9.5-2.9 2.7.8 3.9L8 10.9l-3.5 2 .8-3.9L2.4 6.3l3.9-.5z"/>',
+    replace: '<path d="M13 8a5 5 0 01-8.7 3.4M3 8a5 5 0 018.7-3.4M12.2 2v2.8H9.4M3.8 14v-2.8h2.8"/>',
+    captions: '<rect x="2" y="3.5" width="12" height="9" rx="2"/><path d="M6.6 7.2a1.5 1.5 0 100 1.6M11 7.2a1.5 1.5 0 100 1.6"/>',
+    poster: '<rect x="2" y="3" width="12" height="10" rx="1.6"/><circle cx="5.8" cy="6.6" r="1.1"/><path d="M2.5 12l3.6-3.4 2.6 2.4 2-1.8 3.3 2.8"/>',
+    eye: '<path d="M1.8 8S4 3.8 8 3.8 14.2 8 14.2 8 12 12.2 8 12.2 1.8 8 1.8 8z"/><circle cx="8" cy="8" r="1.9"/>',
+    eyeoff: '<path d="M2.4 2.4l11.2 11.2M6.4 4.2A6.3 6.3 0 018 3.8c4 0 6.2 4.2 6.2 4.2a10 10 0 01-1.8 2.3M4 5.6A10 10 0 001.8 8S4 12.2 8 12.2c.9 0 1.7-.2 2.4-.5"/>',
+    trash: '<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.5 8.5h6l.5-8.5"/>',
+    down: '<path d="M8 2.5v8M5 7.8l3 3 3-3M3 13h10"/>',
+    note: '<path d="M3 3.5h10M3 6.5h10M3 9.5h7"/>',
+  };
+  function rowIcon(name) {
+    return `<svg class="ri" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ROW_ICONS[name] || ''}</svg>`;
+  }
+  function rowBtn(cls, icon, label, title, extra) {
+    return `<button class="ibtn ${cls}${extra ? ' ' + extra : ''}" title="${title}">${rowIcon(icon)}${label ? `<span class="lbl">${label}</span>` : ''}</button>`;
+  }
+  function visInner(visible) { return rowIcon(visible ? 'eye' : 'eyeoff') + `<span class="lbl">${visible ? 'Visible' : 'Hidden'}</span>`; }
+
   function renderContentItems(items, stats) {
     const list = $('content-list');
     if (!list) return;
@@ -1769,14 +1790,14 @@ document.addEventListener('DOMContentLoaded', () => {
         <span class="drag-handle">≡</span>
         <button class="thumb-play" title="Preview">${media}<span class="thumb-play-icon">${isPhoto ? '⤢' : '▶'}</span></button>
         <input type="text" class="title-input" value="${escapeHtml(entry.title)}">
-        ${contentSelectMode ? '' : `<span class="video-dl-count" title="${dlCount} downloads">↓ ${dlCount}</span>
-        ${isPortfolio || entry.type !== 'photo' && entry.type !== 'video' ? '' : `<button class="btn-icon cover-btn${entry.id === contentCoverId ? ' is-cover' : ''}" title="${entry.id === contentCoverId ? 'This is the cover' : 'Use as gallery cover'}">★</button>`}
-        <button class="btn-icon replace-btn" title="Replace file">↻</button>
-        ${isPortfolio ? `<button class="btn-icon desc-btn${entry.description ? ' has-description' : ''}" title="Caption box">&para;</button>` : ''}
-        ${isPhoto ? '' : `<button class="btn-icon cc-btn${(entry.captions && entry.captions.length) ? ' has-captions' : ''}" title="Captions">CC</button>`}
-        ${isPhoto ? '' : `<button class="btn-icon thumb-btn" title="Set thumbnail">▦</button>`}
-        <button class="btn-icon toggle-vis ${entry.visible ? '' : 'hidden-video'}" title="${entry.visible ? 'Visible' : 'Hidden'}">${entry.visible ? '◉' : '○'}</button>
-        <button class="btn-icon delete-btn" title="Delete">×</button>`}
+        ${contentSelectMode ? '' : `<span class="video-dl-count" title="${dlCount} download${dlCount === 1 ? '' : 's'}">${rowIcon('down')}${dlCount}</span>
+        ${isPortfolio || entry.type !== 'photo' && entry.type !== 'video' ? '' : rowBtn('cover-btn', 'star', 'Cover', entry.id === contentCoverId ? 'This is the cover' : 'Use as gallery cover', entry.id === contentCoverId ? 'is-cover' : '')}
+        ${rowBtn('replace-btn', 'replace', 'Replace', 'Replace file')}
+        ${isPortfolio ? rowBtn('desc-btn', 'note', 'Caption box', 'Caption box', entry.description ? 'has-description' : '') : ''}
+        ${isPhoto ? '' : rowBtn('cc-btn', 'captions', (entry.captions && entry.captions.length) ? `Captions · ${entry.captions.length}` : 'Captions', 'Subtitle tracks', (entry.captions && entry.captions.length) ? 'has-captions' : '')}
+        ${isPhoto ? '' : rowBtn('thumb-btn', 'poster', 'Poster', 'Choose the poster frame')}
+        <button class="ibtn toggle-vis ${entry.visible ? '' : 'hidden-video'}" title="${entry.visible ? 'Visible to the client — click to hide' : 'Hidden from the client — click to show'}">${visInner(entry.visible)}</button>
+        <button class="ibtn icon-only delete-btn" title="Delete">${rowIcon('trash')}</button>`}
       </div>`;
     }).join('');
     if (contentSortable) { try { contentSortable.destroy(); } catch (_) {} }
@@ -2078,7 +2099,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const item = vis.closest('.admin-video-item'); const id = item.dataset.id;
       const newVisible = vis.classList.contains('hidden-video');
       const res = await fetch(`/api/admin/client/galleries/${contentGid}/items/${id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ visible: newVisible }) });
-      if (res.ok) { vis.classList.toggle('hidden-video', !newVisible); vis.textContent = newVisible ? '◉' : '○'; vis.title = newVisible ? 'Visible' : 'Hidden'; }
+      if (res.ok) { vis.classList.toggle('hidden-video', !newVisible); vis.innerHTML = visInner(newVisible); vis.title = newVisible ? 'Visible to the client — click to hide' : 'Hidden from the client — click to show'; }
       return;
     }
     const del = e.target.closest('.admin-video-item .delete-btn, .admin-header-item .delete-btn');
@@ -3397,20 +3418,69 @@ document.addEventListener('DOMContentLoaded', () => {
       modal.querySelector('.modal-backdrop').addEventListener('click', cancel); document.addEventListener('keydown', key);
     });
   }
+  // Confirmations. A destructive one (cfg.danger) must be slid across, like
+  // "slide to power off": no accidental Enter or double-click can delete a thing.
+  // The sheet is centered in the viewport (see #confirm-modal in admin-mac.css).
   function confirmModal(cfg) {
     const modal = $('confirm-modal');
     $('confirm-title').textContent = cfg.title || 'Confirm';
     $('confirm-message').textContent = cfg.message || '';
     const okBtn = $('confirm-ok'); okBtn.textContent = cfg.okText || 'Confirm';
-    okBtn.className = cfg.danger ? 'btn-primary' : 'btn-primary';
+    const danger = !!cfg.danger;
+    const slide = $('confirm-slide'), track = $('confirm-track'), knob = $('confirm-knob');
+    const fill = track.querySelector('.sc-fill');
+    slide.hidden = !danger;
+    okBtn.hidden = danger;
+    $('confirm-slide-label').textContent = 'Slide to ' + String(cfg.okText || 'confirm').toLowerCase();
+    const setPos = (frac, animate) => {
+      const max = Math.max(1, track.clientWidth - knob.offsetWidth - 4);
+      track.classList.toggle('animate', !!animate);
+      knob.style.transform = `translateX(${frac * max}px)`;
+      fill.style.width = `${frac * max + knob.offsetWidth + 2}px`;
+      track.style.setProperty('--sc-frac', frac);
+      track.setAttribute('aria-valuenow', Math.round(frac * 100));
+    };
     modal.hidden = false;
+    setPos(0, false);
+    const ac = new AbortController();
+    const sig = { signal: ac.signal };
     return new Promise((resolve) => {
-      function cleanup() { modal.hidden = true; okBtn.removeEventListener('click', ok); $('confirm-cancel').removeEventListener('click', cancel); modal.querySelector('.modal-backdrop').removeEventListener('click', cancel); document.removeEventListener('keydown', key); }
-      function ok() { cleanup(); resolve(true); }
-      function cancel() { cleanup(); resolve(false); }
-      function key(e) { if (e.key === 'Escape') cancel(); if (e.key === 'Enter') ok(); }
-      okBtn.addEventListener('click', ok); $('confirm-cancel').addEventListener('click', cancel);
-      modal.querySelector('.modal-backdrop').addEventListener('click', cancel); document.addEventListener('keydown', key);
+      function done(v) { ac.abort(); modal.hidden = true; resolve(v); }
+      const cancel = () => done(false);
+      const ok = () => done(true);
+      $('confirm-cancel').addEventListener('click', cancel, sig);
+      modal.querySelector('.modal-backdrop').addEventListener('click', cancel, sig);
+      okBtn.addEventListener('click', ok, sig);
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') { cancel(); return; }
+        if (e.key === 'Enter' && !danger) ok();
+      }, sig);
+      if (!danger) return;
+
+      let frac = 0, dragging = false, startX = 0;
+      const finish = () => {
+        if (frac >= 0.94) { setPos(1, true); setTimeout(ok, 120); }
+        else { frac = 0; setPos(0, true); }
+      };
+      knob.addEventListener('pointerdown', (e) => {
+        dragging = true; startX = e.clientX - frac * Math.max(1, track.clientWidth - knob.offsetWidth - 4);
+        knob.setPointerCapture(e.pointerId); track.classList.remove('animate'); e.preventDefault();
+      }, sig);
+      knob.addEventListener('pointermove', (e) => {
+        if (!dragging) return;
+        const max = Math.max(1, track.clientWidth - knob.offsetWidth - 4);
+        frac = Math.min(1, Math.max(0, (e.clientX - startX) / max));
+        setPos(frac, false);
+      }, sig);
+      const release = () => { if (!dragging) return; dragging = false; finish(); };
+      knob.addEventListener('pointerup', release, sig);
+      knob.addEventListener('pointercancel', release, sig);
+      // Keyboard: focus the track and press → to slide; ← to back off.
+      track.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowRight') { frac = Math.min(1, frac + 0.25); setPos(frac, true); if (frac >= 1) setTimeout(ok, 120); e.preventDefault(); }
+        else if (e.key === 'ArrowLeft') { frac = Math.max(0, frac - 0.25); setPos(frac, true); e.preventDefault(); }
+      }, sig);
+      track.focus({ preventScroll: true });
     });
   }
 
@@ -3655,7 +3725,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // ==========================================================================
   loadPrefs();
   let storedTheme = 'dark';
-  try { storedTheme = localStorage.getItem(THEME_KEY) || 'dark'; } catch (_) {}
+  try { storedTheme = localStorage.getItem(THEME_KEY) || (window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'); } catch (_) {}
   applyTheme(storedTheme);
   syncRailToggle();
   checkAuth();

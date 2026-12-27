@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.9.0 — 2026-12-27
+
+- **The admin looks and feels like a Mac app.** A translucent toolbar and sidebar, segmented controls, rounded
+  buttons, inset settings, and light and dark themes that follow your system until you pick one with the theme
+  button. The Open Sans web font is gone, so the admin no longer loads anything from Google.
+- **Item rows say what they do.** The bare glyphs on every gallery item (Replace, Captions, Poster, Visible,
+  Cover, Delete) are now labeled buttons with icons, in both client galleries and the Portfolio tab. They collapse
+  to icons on narrow windows.
+- **Deleting is deliberate.** Every destructive confirmation now asks you to slide to confirm, and it opens
+  centered in the window. Pressing Enter no longer confirms a delete.
+- **Fixed:** the Portfolio tab's empty-state hint showed `&lt;Category&gt;` instead of `<Category>`.
+
 ## 2.8.5 — 2026-12-15
 
 - **Reply-to address for email.** Set it under email settings and replies to gallery, download and notification

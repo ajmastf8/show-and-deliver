@@ -983,7 +983,7 @@
           <h1>${esc(isHome ? 'Home page' : g.title)}</h1>
           <p class="centre-sub">
             ${urlRow(g.url)}
-            ${isCollection ? '' : `· ${g.publicCount} of ${g.itemCount} ${g.itemCount === 1 ? 'item' : 'items'} live`}
+            ${isCollection ? '' : (() => { const total = g.itemCount ?? g.items.filter(i => i.type !== 'header').length; const live = g.publicCount ?? g.items.filter(i => i.type !== 'header' && i.visible).length; return `· ${live} of ${total} ${total === 1 ? 'item' : 'items'} live`; })()}
             ${isHome ? '· what visitors see first' : ''}
             ${isHome || g.visible ? '' : '· <span class="pfa-badge">Private</span>'}
           </p>

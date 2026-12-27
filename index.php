@@ -9031,6 +9031,9 @@ if ($method === 'GET' && matchRoute('/api/admin/portfolio/galleries/{gid}', $uri
     [$cat, $gal] = $found;
     $p = portfolioGalleryPayload($cat, $gal);
     $p['items'] = portfolioGalleryItems($cat, $gal, true);
+    // Same counts the listing carries, so the open gallery's header can say "N of M live".
+    $p['itemCount'] = count($gal['sidecar']['items'] ?? []);
+    $p['publicCount'] = portfolioPublicItemCount($gal);
     $p['folder'] = $gal['folder'];
     $p['visible'] = ($gal['sidecar']['visible'] ?? true) !== false;
     $p['access'] = portfolioAccess($gal);
@@ -9185,6 +9188,9 @@ function portfolioGalleryResponse($gid) {
     [$cat, $gal] = portfolioRequireGallery($gid);
     $p = portfolioGalleryPayload($cat, $gal);
     $p['items'] = portfolioGalleryItems($cat, $gal, true);
+    // Same counts the listing carries, so the open gallery's header can say "N of M live".
+    $p['itemCount'] = count($gal['sidecar']['items'] ?? []);
+    $p['publicCount'] = portfolioPublicItemCount($gal);
     $p['folder'] = $gal['folder'];
     $p['categoryId'] = $cat['id'];
     $p['parentId'] = $gal['parent'] ?? null;

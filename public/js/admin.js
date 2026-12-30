@@ -682,11 +682,13 @@ document.addEventListener('DOMContentLoaded', () => {
     $('ctrl-grid').classList.toggle('active', state.view === 'grid');
 
     const railCol = currentRailCollection();
+    $('ctrl-col-add').hidden = !railCol;
     $('ctrl-col-copy').hidden = !railCol;
     $('ctrl-col-visit').hidden = !railCol;
     $('ctrl-col-settings').hidden = !railCol;
     $('ctrl-col-deliver').hidden = !railCol;
     if (railCol) {
+      $('ctrl-col-add').onclick = () => openNewGallery(railCol.id);
       $('ctrl-col-copy').onclick = () => copyCollectionLink(railCol.id);
       $('ctrl-col-visit').onclick = () => openCollectionLink(railCol.id);
       $('ctrl-col-settings').onclick = () => openCollectionModal(railCol.id);

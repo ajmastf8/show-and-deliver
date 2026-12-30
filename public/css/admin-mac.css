@@ -193,9 +193,10 @@ body { font-size: 13px; letter-spacing: 0; }
 .menu button.danger:hover { background: var(--danger); color: #fff; }
 
 /* ---------- Sidebar (was the rail) ---------- */
-.library-layout, .pfa-layout { grid-template-columns: var(--rail-w) minmax(0, 1fr) 0; }
-.library-layout.drawer-open { grid-template-columns: var(--rail-w) minmax(0, 1fr) var(--drawer-w); }
-.pfa-layout { grid-template-columns: var(--rail-w) minmax(0, 1fr); }
+/* No grid-template-columns here: admin.css already sets it (desktop and the
+   narrow-screen override alike), and restating it unconditionally in this
+   skin clobbered the narrow-screen fix, leaving the rail's 0.5px border but a
+   centre pane crushed into the rail's old 228px track. */
 .rail {
   background: var(--sidebar-bg);
   -webkit-backdrop-filter: blur(30px) saturate(1.6);

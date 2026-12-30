@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.9.2 — 2026-12-30
+
+- **Fixed: the Mac admin skin broke the gallery list below about 1100px wide.** The list and sidebar
+  got crushed into a narrow column with empty space beside it, because the skin's styling overrode the
+  responsive layout that collapses the sidebar on narrower windows. The sidebar now collapses correctly
+  and the list fills the window again.
+- **Added an "Add gallery" button when viewing a collection.** It opens the same new-gallery dialog as
+  New > Gallery, with that collection already selected.
+
 ## 2.9.1 — 2026-12-27
 
 - **Fixed: an open portfolio gallery said "undefined of undefined items live".** The header now shows the real count,
